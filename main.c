@@ -419,12 +419,13 @@ void DrawRecordMenu(float time)
     Rectangle bound = {340, 70, 840, 580};
     GuiDrawRectangle(bound, GuiGetStyle(LISTVIEW, BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER)), GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));
     const int padding = 15;
-    Rectangle chartBound = {bound.x+padding, bound.y+padding, bound.width-2*padding, 400};
-    GuiDrawRectangle(chartBound, GuiGetStyle(LISTVIEW, BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER)), GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));
 
     // Amplitude Bar
     //--------------------------------------------------------------------
-    const int base_height = chartBound.height;
+    Rectangle chartAmplitudeBound = {bound.x+padding, bound.y+padding, bound.width-2*padding, 200};
+    GuiDrawRectangle(chartAmplitudeBound, GuiGetStyle(LISTVIEW, BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER)), GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));
+
+    const int base_height = chartAmplitudeBound.height;
     {
         int i = amplitudes.end_index;
         int j = 0;
@@ -433,15 +434,30 @@ void DrawRecordMenu(float time)
         {
             i = (i - 1); if (i < 0) i = MAX_AMPLITUDES-1;
             int height = base_height*fabsf(amplitudes.data[i]);
-            float x = chartBound.x+chartBound.width-3*(j+1);
-            if (x < chartBound.x) break;
+            float x = chartAmplitudeBound.x+chartAmplitudeBound.width-3*(j+1);
+            if (x < chartAmplitudeBound.x) break;
 
-            DrawRectangle(x, chartBound.y+chartBound.height/2-height/2, 3, height, RED);
+            DrawRectangle(x, chartAmplitudeBound.y+chartAmplitudeBound.height/2-height/2, 3, height, RED);
             j += 2;
         }
     }
-    DrawRectangle(chartBound.x, chartBound.y+chartBound.height/2, chartBound.width, 1, RED);
+    DrawRectangle(chartAmplitudeBound.x, chartAmplitudeBound.y+chartAmplitudeBound.height/2, chartAmplitudeBound.width, 1, RED);
     //--------------------------------------------------------------------
+
+    // FFT Bar
+    //--------------------------------------------------------------------
+    Rectangle chartFFTBound = {bound.x+padding, chartAmplitudeBound.y+padding+chartAmplitudeBound.height, bound.width-2*padding, 200};
+    GuiDrawRectangle(chartFFTBound, GuiGetStyle(LISTVIEW, BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER)), GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));
+    const int gap = 3;
+    const int items = 30;
+    const int total_width = chartFFTBound.width / items;
+    const int bar_width = total_width - gap;
+    const int bar_height = 50;
+    int x = chartFFTBound.x;
+    for (int i = 0; i < items; ++i)
+    {
+        DrawRectangle(x+(i*total_width), chartFFTBound.y+chartFFTBound.height-bar_height, bar_width, bar_height, GREEN);
+    }
 
     const int defaultTextSize = GuiGetStyle(DEFAULT, TEXT_SIZE);
     GuiSetStyle(DEFAULT, TEXT_SIZE, 50);
@@ -450,7 +466,7 @@ void DrawRecordMenu(float time)
     const int ms = (int)(time*100) % 100;
     char text[10] = {0};
     sprintf(text, "%02d:%02d:%02d", minutes,sec,ms);
-    Rectangle textBound = {chartBound.x, chartBound.y+chartBound.height+padding, chartBound.width, 50};
+    Rectangle textBound = {chartFFTBound.x, chartFFTBound.y+chartFFTBound.height+padding, chartFFTBound.width, 50};
     GuiDrawText(text, textBound, TEXT_ALIGN_CENTER, GetColor(GuiGetStyle(LISTVIEW, TEXT_COLOR_NORMAL)));
     GuiSetStyle(DEFAULT, TEXT_SIZE, defaultTextSize);
 
