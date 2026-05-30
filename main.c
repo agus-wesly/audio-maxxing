@@ -1,0 +1,572 @@
+#include <stdio.h>
+#include <raylib.h>
+#include <signal.h>
+#include <math.h>
+#include <string.h>
+#include <assert.h>
+#include <pthread.h>
+
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_audio.h>
+#include <SDL3/SDL_events.h>
+
+#define RAYGUI_IMPLEMENTATION
+#include "raygui.h"
+
+const int SCREEN_WIDTH        = 1200;
+const int SCREEN_HEIGHT       = 675;
+const int FONT_SIZE           = 24;
+const int DESIRED_CHANNEL     = 2;
+const int DESIRED_SAMPLE_RATE = 44100;
+const int DESIRED_SAMPLE_SIZE = 32;
+
+typedef enum RecordingState {
+    IDLE,
+    RECORDING,
+    RECORDED,
+    PAUSE,
+    RESET,
+    PLAYBACK,
+    PLAYING
+} RecordingState;
+
+#define MAX_SAMPLE_LEN 1024*1024
+typedef struct Samples {
+    float data[MAX_SAMPLE_LEN];
+    int length;
+} Samples;
+
+typedef struct Record {
+    char name[64];
+    Sound sound; 
+    float volume;
+} Record;
+
+#define MAX_RECORDED_SOUND 10
+typedef struct Records {
+    Record data[MAX_RECORDED_SOUND];
+    int length;
+} Records;
+
+#define MAX_AMPLITUDES 1024*4
+typedef struct Amplitudes {
+    // TODO(wesly): Implement ring buffer here
+    float data[MAX_AMPLITUDES];
+    int length;
+} Amplitudes;
+
+typedef struct AudioFrame {
+    float left;
+    float right;
+} AudioFrame;
+
+RecordingState state           = IDLE;
+SDL_AudioStream *record_stream = NULL;
+Samples samples                = {0};
+Records recorded_audio_list    = {0};
+Amplitudes amplitudes          = {0};
+static bool is_recording       = false;
+bool exit_window               = {0};
+float base_record_time_second  = -1;
+float global_avg               = 0;
+
+bool is_first_record()
+{
+    return base_record_time_second == -1;
+}
+
+void handle_sigint(int sig)
+{
+    exit_window = true;
+}
+
+void music_callback(void *buffer_data, unsigned int frame_count)
+{
+    AudioFrame *frames = (AudioFrame*)buffer_data;
+    float avg = 0;
+    for(size_t i = 0; i < frame_count; ++i) 
+    {
+        float v = frames[i].left;
+        avg += v*v;
+    }
+    global_avg = sqrtf(avg / frame_count);
+
+    if (amplitudes.length >= MAX_AMPLITUDES)  amplitudes.length = 0;
+    amplitudes.data[amplitudes.length++] = global_avg;
+}
+
+
+void SDL_record_callback(void *userdata, SDL_AudioStream *stream, int additional_amount, int total_amount)
+{
+    (void)userdata;
+
+    int new_sample_count = additional_amount / sizeof(float);
+    int remaining_sample_count = MAX_SAMPLE_LEN - samples.length;
+
+    if (new_sample_count > remaining_sample_count) new_sample_count = remaining_sample_count;
+    if (new_sample_count <= 0) return;
+    
+    int got = SDL_GetAudioStreamData(stream, &samples.data[samples.length], new_sample_count*sizeof(float));
+    samples.length += got/sizeof(float);
+}
+
+void append_record(Record record)
+{
+    if (recorded_audio_list.length >= MAX_RECORDED_SOUND) 
+    {
+        printf("TODO: Implement dynamic sounds array\n");
+        --recorded_audio_list.length;
+    }; 
+    recorded_audio_list.data[recorded_audio_list.length++] = record;
+}
+
+const float DEFAULT_VOLUME = 1.0f;
+
+Record capture_recorded() 
+{
+    Wave wave       = {0};
+    wave.frameCount = samples.length/2;
+    wave.sampleRate = DESIRED_SAMPLE_RATE;
+    wave.sampleSize = DESIRED_SAMPLE_SIZE;
+    wave.channels   = DESIRED_CHANNEL;
+    wave.data       = samples.data;
+
+    Sound new_sound = LoadSoundFromWave(wave);
+    SetSoundVolume(new_sound, DEFAULT_VOLUME);
+
+    Record record = {0};
+    sprintf(record.name, "Item %d", recorded_audio_list.length);
+    record.sound = new_sound;
+    record.volume = DEFAULT_VOLUME;
+    return record ;
+}
+
+bool start_mic_recording()
+{
+    assert(record_stream != NULL);
+    if (is_recording) return true;
+    if (!SDL_ResumeAudioStreamDevice(record_stream))
+    {
+        fprintf(stderr, "SDL_ResumeAudioStreamDevice(record_stream), reason: %s\n", SDL_GetError());
+        return false;
+    }
+    is_recording = true;
+    return true;
+}
+
+bool pause_mic_recording()
+{
+    assert(record_stream != NULL);
+    if (!is_recording) return true;
+    if (!SDL_PauseAudioStreamDevice(record_stream))
+    {
+        fprintf(stderr, "SDL_PauseAudioStreamDevice(record_stream), reason: %s\n", SDL_GetError());
+        return false;
+    }
+    is_recording = false;
+    return true;
+}
+
+void* PlaySoundWithLoopback(void* arg) 
+{
+    while (true)
+    {
+        // NOTE(wesly): maybe need mutex here 
+        for (int i = 0; i < recorded_audio_list.length; ++i) 
+        {
+            Record *rec = &recorded_audio_list.data[i];
+            SetSoundVolume(rec->sound, rec->volume);
+            if (!IsSoundPlaying(rec->sound)) {
+                PlaySound(rec->sound);
+            }
+        };
+    }
+}
+
+bool stop_mic_recording()
+{
+    assert(record_stream != NULL);
+    if (!SDL_PauseAudioStreamDevice(record_stream))
+    {
+        fprintf(stderr, "SDL_PauseAudioStreamDevice(record_stream), reason: %s\n", SDL_GetError());
+        return false;
+    }
+    is_recording = false;
+    Record captured = capture_recorded();
+    append_record(captured);
+    samples.length = 0;
+    return true;
+}
+
+void InitSDLAudio()
+{
+    if (!SDL_Init(SDL_INIT_AUDIO))
+    {
+        fprintf(stderr, "Failed to initialize SDL: %s\n", SDL_GetError());
+        exit(0);
+    }
+
+    SDL_AudioSpec desired_spec = {0};
+    SDL_zero(desired_spec);
+    desired_spec.format = SDL_AUDIO_F32;
+    desired_spec.channels = DESIRED_CHANNEL;
+    desired_spec.freq = DESIRED_SAMPLE_RATE;
+    record_stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, &desired_spec, &SDL_record_callback, NULL);
+    if (!record_stream) 
+    {
+        fprintf(stderr, "Failed to OpenAudioDeviceStream record, reason: %s\n", SDL_GetError());
+        exit(0);
+    } 
+}
+
+int DrawRecordedList(int *scrollIndex, int *active)
+{
+    const int count = recorded_audio_list.length;
+    Record *items = recorded_audio_list.data;
+    int *focus = NULL;
+    int itemFocused = (focus == NULL)? -1 : *focus;
+
+    int result = 0; // need to reset
+    Rectangle bounds = {20, 70, 300, 580};
+    GuiState state = guiState;
+
+    int prevListItemsHeightStyle = GuiGetStyle(LISTVIEW, LIST_ITEMS_HEIGHT);
+    GuiSetStyle(LISTVIEW, LIST_ITEMS_HEIGHT, 80);
+
+    // Check if scroll bar is needed
+    bool useScrollBar = false;
+    if ((GuiGetStyle(LISTVIEW, LIST_ITEMS_HEIGHT) + GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING))*count > bounds.height) useScrollBar = true;
+
+    // Define base item rectangle [0]
+    Rectangle itemBounds = { 0 };
+    itemBounds.x = bounds.x + GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING);
+    itemBounds.y = bounds.y + GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING) + GuiGetStyle(DEFAULT, BORDER_WIDTH);
+    itemBounds.width = bounds.width - 2*GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING) - GuiGetStyle(DEFAULT, BORDER_WIDTH);
+    itemBounds.height = (float)GuiGetStyle(LISTVIEW, LIST_ITEMS_HEIGHT);
+    if (useScrollBar) itemBounds.width -= GuiGetStyle(LISTVIEW, SCROLLBAR_WIDTH);
+
+    // Get items on the list
+    int visibleItems = (int)bounds.height/(GuiGetStyle(LISTVIEW, LIST_ITEMS_HEIGHT) + GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING));
+    if (visibleItems > count) visibleItems = count;
+
+    int startIndex = (scrollIndex == NULL)? 0 : *scrollIndex;
+    if ((startIndex < 0) || (startIndex > (count - visibleItems))) startIndex = 0;
+    int endIndex = startIndex + visibleItems;
+
+    // Update control
+    //--------------------------------------------------------------------
+    if ((state != STATE_DISABLED) && !guiLocked && !guiControlExclusiveMode)
+    {
+        Vector2 mousePoint = GUI_POINTER_POSITION;
+
+        // Check mouse inside list view
+        if (CheckCollisionPointRec(mousePoint, bounds))
+        {
+            state = STATE_FOCUSED;
+
+            // Check focused and selected item
+            for (int i = 0; i < visibleItems; i++)
+            {
+                if (CheckCollisionPointRec(mousePoint, itemBounds))
+                {
+                    itemFocused = startIndex + i;
+                    break;
+                }
+
+                // Update item rectangle y position for next item
+                itemBounds.y += (GuiGetStyle(LISTVIEW, LIST_ITEMS_HEIGHT) + GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING));
+            }
+
+            if (useScrollBar)
+            {
+                float scrollDelta = GUI_SCROLL_DELTA;
+                startIndex -= (int)scrollDelta;
+
+                if (startIndex < 0) startIndex = 0;
+                else if (startIndex > (count - visibleItems)) startIndex = count - visibleItems;
+
+                endIndex = startIndex + visibleItems;
+                if (endIndex > count) endIndex = count;
+            }
+        }
+        else itemFocused = -1;
+
+        // Reset item rectangle y to [0]
+        itemBounds.y = bounds.y + GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING) + GuiGetStyle(DEFAULT, BORDER_WIDTH);
+    }
+    //--------------------------------------------------------------------
+
+    // Draw control
+    //--------------------------------------------------------------------
+    {
+        GuiSetStyle(DEFAULT, TEXT_SIZE, 30);
+        GuiDrawText("Recorded List", (Rectangle) {0, 10, bounds.width, 50}, TEXT_ALIGN_CENTER, GetColor(GuiGetStyle(LISTVIEW, TEXT_COLOR_NORMAL)));
+        GuiSetStyle(DEFAULT, TEXT_SIZE, 16);
+    }
+    GuiDrawRectangle(bounds, GuiGetStyle(LISTVIEW, BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER)), GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));     // Draw background
+    //--------------------------------------------------------------------
+
+    const int previousTextSize = GuiGetStyle(DEFAULT, TEXT_SIZE);
+    GuiSetStyle(DEFAULT, TEXT_SIZE, 20);
+    
+    // Draw visible items
+    for (int i = 0; ((i < visibleItems) && (items != NULL)); i++)
+    {
+        GuiDrawRectangle(itemBounds, GuiGetStyle(LISTVIEW, LIST_ITEMS_BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER_COLOR_NORMAL)), BLANK);
+
+        Rectangle textBounds = GetTextBounds(LISTVIEW, itemBounds);
+        const int textPadding = 10;
+        textBounds.x += textPadding;
+        textBounds.width -= textPadding;
+
+        // Draw item
+        if (((startIndex + i) == itemFocused)) // Item is hovered
+        {
+            GuiDrawRectangle(itemBounds, GuiGetStyle(LISTVIEW, LIST_ITEMS_BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER_COLOR_FOCUSED)), GetColor(GuiGetStyle(LISTVIEW, BASE_COLOR_FOCUSED)));
+            GuiDrawText(items[startIndex + i].name, textBounds, TEXT_ALIGN_LEFT, GetColor(GuiGetStyle(LISTVIEW, TEXT_COLOR_NORMAL)));
+        } 
+        else 
+        {
+            GuiDrawRectangle(itemBounds, GuiGetStyle(LISTVIEW, LIST_ITEMS_BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER_COLOR_NORMAL)), GetColor(GuiGetStyle(LISTVIEW, BASE_COLOR_NORMAL)));
+            GuiDrawText(items[startIndex + i].name, textBounds, TEXT_ALIGN_LEFT, GetColor(GuiGetStyle(LISTVIEW, TEXT_COLOR_NORMAL)));
+        }
+
+        // Slider
+        {
+            const int sliderWidth = 200;
+            Rectangle bounds = {itemBounds.x + (itemBounds.width - sliderWidth), itemBounds.y+itemBounds.height/2-(30/2), sliderWidth, 30};
+
+            const char *textLeft = GuiIconText(ICON_AUDIO_MUTED, NULL);
+            Rectangle textLeftBounds = { 0 };
+            textLeftBounds.width = (float)GuiGetTextWidth(textLeft);
+            textLeftBounds.height = (float)GuiGetStyle(DEFAULT, TEXT_SIZE);
+            textLeftBounds.x = bounds.x + GuiGetStyle(SLIDER, TEXT_PADDING);
+            textLeftBounds.y = bounds.y + bounds.height/2 - textLeftBounds.height/2;
+            GuiDrawText(textLeft, textLeftBounds, TEXT_ALIGN_LEFT, GetColor(GuiGetStyle(LABEL, TEXT + (state*3))));
+
+            const char *textRight = GuiIconText(ICON_AUDIO, NULL);
+            Rectangle textRightBounds = { 0 };
+            textRightBounds.width = (float)GuiGetTextWidth(textRight);
+            textRightBounds.height = (float)GuiGetStyle(DEFAULT, TEXT_SIZE);
+            textRightBounds.x = bounds.x + bounds.width + GuiGetStyle(SLIDER, TEXT_PADDING) - GuiGetTextWidth(textRight);
+            textRightBounds.y = bounds.y + bounds.height/2 - textRightBounds.height/2;
+            GuiDrawText(textRight, textRightBounds, TEXT_ALIGN_LEFT, GetColor(GuiGetStyle(LABEL, TEXT + (state*3))));
+            GuiSliderBar((Rectangle){bounds.x+textLeftBounds.width, bounds.y, bounds.width - textLeftBounds.width - textRightBounds.width, bounds.height}, NULL, NULL, &items[i].volume, 0, 1);
+        }
+
+        // Update item rectangle y position for next item
+        itemBounds.y += (GuiGetStyle(LISTVIEW, LIST_ITEMS_HEIGHT) + GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING));
+    }
+    GuiSetStyle(DEFAULT, TEXT_SIZE, previousTextSize);
+    GuiSetStyle(LISTVIEW, LIST_ITEMS_HEIGHT, prevListItemsHeightStyle);
+
+    if (useScrollBar)
+    {
+        Rectangle scrollBarBounds = {
+            bounds.x + bounds.width - GuiGetStyle(LISTVIEW, BORDER_WIDTH) - GuiGetStyle(LISTVIEW, SCROLLBAR_WIDTH),
+            bounds.y + GuiGetStyle(LISTVIEW, BORDER_WIDTH), (float)GuiGetStyle(LISTVIEW, SCROLLBAR_WIDTH),
+            bounds.height - 2*GuiGetStyle(DEFAULT, BORDER_WIDTH)
+        };
+
+        // Calculate percentage of visible items and apply same percentage to scrollbar
+        float percentVisible = (float)(endIndex - startIndex)/count;
+        float sliderSize = bounds.height*percentVisible;
+
+        int prevSliderSize = GuiGetStyle(SCROLLBAR, SCROLL_SLIDER_SIZE);   // Save default slider size
+        int prevScrollSpeed = GuiGetStyle(SCROLLBAR, SCROLL_SPEED); // Save default scroll speed
+        GuiSetStyle(SCROLLBAR, SCROLL_SLIDER_SIZE, (int)sliderSize);            // Change slider size
+        GuiSetStyle(SCROLLBAR, SCROLL_SPEED, count - visibleItems); // Change scroll speed
+
+        startIndex = GuiScrollBar(scrollBarBounds, startIndex, 0, count - visibleItems);
+
+        GuiSetStyle(SCROLLBAR, SCROLL_SPEED, prevScrollSpeed); // Reset scroll speed to default
+        GuiSetStyle(SCROLLBAR, SCROLL_SLIDER_SIZE, prevSliderSize); // Reset slider size to default
+    }
+    //--------------------------------------------------------------------
+
+    if (focus != NULL) *focus = itemFocused;
+    if (scrollIndex != NULL) *scrollIndex = startIndex;
+
+    return result;
+}
+
+void DrawRecordMenu(float time)
+{
+    Rectangle bound = {340, 70, 840, 580};
+    GuiDrawRectangle(bound, GuiGetStyle(LISTVIEW, BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER)), GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));
+    const int padding = 15;
+    Rectangle chartBound = {bound.x+padding, bound.y+padding, bound.width-2*padding, 400};
+    GuiDrawRectangle(chartBound, GuiGetStyle(LISTVIEW, BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER)), GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));
+
+    // Amplitude Bar
+    //--------------------------------------------------------------------
+    const int base_height = chartBound.height;
+    if (amplitudes.length > 0)
+    {
+        size_t j = 0;
+        for (int i = amplitudes.length-1; i >= 0; --i)
+        {
+            int height = base_height*fabsf(amplitudes.data[i]);
+            float x = chartBound.x+chartBound.width-3*(j+1);
+            if (x < chartBound.x) break;
+            DrawRectangle(x, chartBound.y+chartBound.height/2-height/2, 3, height, RED);
+            j+=2;
+        }
+    }
+    DrawRectangle(chartBound.x, chartBound.y+chartBound.height/2, chartBound.width, 1, RED);
+    //--------------------------------------------------------------------
+
+    const int defaultTextSize = GuiGetStyle(DEFAULT, TEXT_SIZE);
+    GuiSetStyle(DEFAULT, TEXT_SIZE, 50);
+    const int minutes = (int)(time/60)%100;
+    const int sec = (int)time%60;
+    const int ms = (int)(time*100) % 100;
+    char text[10] = {0};
+    sprintf(text, "%02d:%02d:%02d", minutes,sec,ms);
+    Rectangle textBound = {chartBound.x, chartBound.y+chartBound.height+padding, chartBound.width, 50};
+    GuiDrawText(text, textBound, TEXT_ALIGN_CENTER, GetColor(GuiGetStyle(LISTVIEW, TEXT_COLOR_NORMAL)));
+    GuiSetStyle(DEFAULT, TEXT_SIZE, defaultTextSize);
+
+    const int size = 40;
+    Rectangle buttonBound = {textBound.x + textBound.width/2 - size/2, textBound.y + textBound.height + padding, size, size};
+
+    // Pause / Resume button
+    //--------------------------------------------------------------------
+    if (state == RECORDING || state == PAUSE)
+    {
+        const char *icon = GuiIconText(ICON_PLAYER_PAUSE, NULL);
+        if (state == PAUSE) icon = GuiIconText(ICON_PLAYER_PLAY, NULL);
+        if (GuiButton((Rectangle){buttonBound.x - size - padding, buttonBound.y, buttonBound.width, buttonBound.height}, icon))
+        {
+            if (state == RECORDING) state = PAUSE;
+            else if (state == PAUSE) state = RECORDING;
+        }
+    }
+    //--------------------------------------------------------------------
+    // Record / Reset button
+    //--------------------------------------------------------------------
+    const char *icon = GuiIconText(ICON_PLAYER_RECORD, NULL);
+    if (state == RECORDING || state == PAUSE) icon = GuiIconText(ICON_OK_TICK, NULL);
+    if (GuiButton(buttonBound, icon))
+    {
+        if (state == RECORDING)
+        {
+            if (is_first_record()) state = RECORDED;
+            else state = RESET;
+        }
+        else if (state == IDLE)      state = RECORDING;
+        else if (state == PAUSE)     state = RECORDING;
+    }
+    //--------------------------------------------------------------------
+}
+
+int main() 
+{
+    signal(SIGINT, handle_sigint);
+    InitWindow(SCREEN_WIDTH, SCREEN_HEIGHT, "Audio Maxxing");
+    InitSDLAudio();
+    InitAudioDevice();
+    SetTargetFPS(60);
+
+    // Music
+    //--------------------------------------------------------------------
+    Music music = LoadMusicStream("assets/sound1.wav");
+    PlayMusicStream(music); PauseMusicStream(music);
+    AttachAudioStreamProcessor(music.stream, music_callback);
+
+    pthread_t audio_player_thread;
+    pthread_create(&audio_player_thread, NULL, &PlaySoundWithLoopback, NULL);
+    pthread_detach(audio_player_thread);
+
+    GuiLoadStyle("styles/amber.rgs");
+    GuiSetStyle(DEFAULT, TEXT_SIZE, 20);
+    GuiEnableTooltip();
+
+    float current_record_time_second = 0;
+    int activeRecordedListIndex = -1;
+    int recordedListScrollIndex = 0;
+    while (!exit_window) 
+    {
+        exit_window = WindowShouldClose();
+
+        // Music
+        //--------------------------------------------------------------------
+        UpdateMusicStream(music);
+        if (IsKeyPressed(KEY_SPACE))
+        {
+            if (IsMusicStreamPlaying(music)) PauseMusicStream(music);
+            else ResumeMusicStream(music);
+        }
+
+        if (!is_first_record() && current_record_time_second <= 0) state = RECORDED;
+
+        switch (state) 
+        {
+            case IDLE:
+                break;
+
+            case RECORDING:
+                if (!start_mic_recording()) 
+                {
+                    // TODO(wesly): Handle error, for now we just exit the program
+                    exit_window = true;
+                    break;
+                }
+                if (is_first_record()) current_record_time_second += GetFrameTime();
+                else current_record_time_second -= GetFrameTime();
+                break;
+
+            case RECORDED:
+                if (!stop_mic_recording())
+                {
+                    // TODO(wesly): Handle error, for now we just exit the program
+                    exit_window = true;
+                    break;
+                }
+
+                if (is_first_record()) base_record_time_second = current_record_time_second;
+                else current_record_time_second = base_record_time_second;
+                state = IDLE;
+                break;
+            case PAUSE:
+                if (!pause_mic_recording()) 
+                {
+                    // TODO(wesly): Handle error, for now we just exit the program
+                    exit_window = true;
+                    break;
+                }
+                break;
+
+            case RESET:
+                is_recording = false;
+                samples.length = 0;
+                current_record_time_second = base_record_time_second;
+                state = IDLE;
+                break;
+
+            case PLAYBACK:
+                // TODO
+                break;
+
+            case PLAYING:
+                // TODO
+                break;
+        }
+
+        BeginDrawing();
+
+            ClearBackground(GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));
+
+            DrawRecordedList(&recordedListScrollIndex, &activeRecordedListIndex);
+
+            DrawRecordMenu(current_record_time_second);
+            
+        EndDrawing();
+    }
+
+    UnloadMusicStream(music);
+    CloseAudioDevice();
+    CloseWindow();
+
+    return EXIT_SUCCESS;
+}
