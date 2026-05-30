@@ -11,7 +11,10 @@
 #include <SDL3/SDL_events.h>
 
 #define RAYGUI_IMPLEMENTATION
-#include "raygui.h"
+// #include "raygui.h"
+
+#define GUI_WINDOW_FILE_DIALOG_IMPLEMENTATION
+#include "gui_window_file_dialog.h"
 
 const int SCREEN_WIDTH        = 1200;
 const int SCREEN_HEIGHT       = 675;
@@ -48,11 +51,11 @@ typedef struct Records {
     int length;
 } Records;
 
-#define MAX_AMPLITUDES 1024*4
+#define MAX_AMPLITUDES 512
 typedef struct Amplitudes {
-    // TODO(wesly): Implement ring buffer here
     float data[MAX_AMPLITUDES];
-    int length;
+    int start_index;
+    int end_index;
 } Amplitudes;
 
 typedef struct AudioFrame {
@@ -80,6 +83,28 @@ void handle_sigint(int sig)
     exit_window = true;
 }
 
+void append_amplitudes(float new_data)
+{
+    if (amplitudes.start_index == 0 && amplitudes.end_index == 0)
+    {
+        amplitudes.data[amplitudes.end_index++] = new_data;
+        return;
+    }
+
+    if (amplitudes.end_index >= MAX_AMPLITUDES) {
+        amplitudes.end_index = 0;
+        amplitudes.data[amplitudes.end_index++] = new_data;
+        amplitudes.start_index = amplitudes.end_index + 1;
+        return;
+    }
+
+    amplitudes.data[amplitudes.end_index++] = new_data;
+    if (amplitudes.start_index >= amplitudes.end_index)
+    {
+        amplitudes.start_index = (amplitudes.start_index + 1) % MAX_AMPLITUDES;
+    }
+}
+
 void music_callback(void *buffer_data, unsigned int frame_count)
 {
     AudioFrame *frames = (AudioFrame*)buffer_data;
@@ -91,8 +116,7 @@ void music_callback(void *buffer_data, unsigned int frame_count)
     }
     global_avg = sqrtf(avg / frame_count);
 
-    if (amplitudes.length >= MAX_AMPLITUDES)  amplitudes.length = 0;
-    amplitudes.data[amplitudes.length++] = global_avg;
+    append_amplitudes(global_avg);
 }
 
 
@@ -401,16 +425,19 @@ void DrawRecordMenu(float time)
     // Amplitude Bar
     //--------------------------------------------------------------------
     const int base_height = chartBound.height;
-    if (amplitudes.length > 0)
     {
-        size_t j = 0;
-        for (int i = amplitudes.length-1; i >= 0; --i)
+        int i = amplitudes.end_index;
+        int j = 0;
+
+        while (i != amplitudes.start_index)
         {
+            i = (i - 1); if (i < 0) i = MAX_AMPLITUDES-1;
             int height = base_height*fabsf(amplitudes.data[i]);
             float x = chartBound.x+chartBound.width-3*(j+1);
             if (x < chartBound.x) break;
+
             DrawRectangle(x, chartBound.y+chartBound.height/2-height/2, 3, height, RED);
-            j+=2;
+            j += 2;
         }
     }
     DrawRectangle(chartBound.x, chartBound.y+chartBound.height/2, chartBound.width, 1, RED);
@@ -482,6 +509,11 @@ int main()
     GuiSetStyle(DEFAULT, TEXT_SIZE, 20);
     GuiEnableTooltip();
 
+    // File Input
+    //--------------------------------------------------------------------
+    // GuiWindowFileDialogState state = GuiInitWindowFileDialog()
+    GuiWindowFileDialogState fileDialogState = InitGuiWindowFileDialog(GetWorkingDirectory());
+
     float current_record_time_second = 0;
     int activeRecordedListIndex = -1;
     int recordedListScrollIndex = 0;
@@ -496,6 +528,18 @@ int main()
         {
             if (IsMusicStreamPlaying(music)) PauseMusicStream(music);
             else ResumeMusicStream(music);
+        }
+
+        // File Input
+        //--------------------------------------------------------------------
+        if (fileDialogState.SelectFilePressed)
+        {
+            if (IsFileExtension(fileDialogState.fileNameText, ".wav"))
+            {
+                printf("Got : %s, %s\n", fileDialogState.fileNameText, fileDialogState.dirPathText);
+            }
+
+            fileDialogState.SelectFilePressed = false;
         }
 
         if (!is_first_record() && current_record_time_second <= 0) state = RECORDED;
@@ -560,6 +604,13 @@ int main()
             DrawRecordedList(&recordedListScrollIndex, &activeRecordedListIndex);
 
             DrawRecordMenu(current_record_time_second);
+
+            {
+                if (fileDialogState.windowActive) GuiLock();
+                if (GuiButton((Rectangle){ 1040, 20, 140, 30 }, GuiIconText(ICON_FILE_OPEN, "Open Audio"))) fileDialogState.windowActive = true;
+                GuiUnlock();
+                GuiWindowFileDialog(&fileDialogState);
+            }
             
         EndDrawing();
     }

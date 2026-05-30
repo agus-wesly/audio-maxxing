@@ -1,276 +1,493 @@
-#include <stdio.h>
-#include <raylib.h>
-#include <signal.h>
-#include <math.h>
-#include <string.h>
-#include <assert.h>
-#include <pthread.h>
+/*******************************************************************************************
+*
+*   Window File Dialog v1.2 - Modal file dialog to open/save files
+*
+*   MODULE USAGE:
+*       #define GUI_WINDOW_FILE_DIALOG_IMPLEMENTATION
+*       #include "gui_window_file_dialog.h"
+*
+*       INIT: GuiWindowFileDialogState state = GuiInitWindowFileDialog();
+*       DRAW: GuiWindowFileDialog(&state);
+*
+*   NOTE: This module depends on some raylib file system functions:
+*       - LoadDirectoryFiles()
+*       - UnloadDirectoryFiles()
+*       - GetWorkingDirectory()
+*       - DirectoryExists()
+*       - FileExists()
+*
+*   LICENSE: zlib/libpng
+*
+*   Copyright (c) 2019-2024 Ramon Santamaria (@raysan5)
+*
+*   This software is provided "as-is", without any express or implied warranty. In no event
+*   will the authors be held liable for any damages arising from the use of this software.
+*
+*   Permission is granted to anyone to use this software for any purpose, including commercial
+*   applications, and to alter it and redistribute it freely, subject to the following restrictions:
+*
+*     1. The origin of this software must not be misrepresented; you must not claim that you
+*     wrote the original software. If you use this software in a product, an acknowledgment
+*     in the product documentation would be appreciated but is not required.
+*
+*     2. Altered source versions must be plainly marked as such, and must not be misrepresented
+*     as being the original software.
+*
+*     3. This notice may not be removed or altered from any source distribution.
+*
+**********************************************************************************************/
 
-#include <SDL3/SDL.h>
-#include <SDL3/SDL_audio.h>
-#include <SDL3/SDL_events.h>
+#include "raylib.h"
 
-#define RAYGUI_IMPLEMENTATION
-// #include "raygui.h"
+#ifndef GUI_WINDOW_FILE_DIALOG_H
+#define GUI_WINDOW_FILE_DIALOG_H
 
-#define GUI_WINDOW_FILE_DIALOG_IMPLEMENTATION
-#include "gui_window_file_dialog.h"
+// Gui file dialog context data
+typedef struct {
 
-const int SCREEN_WIDTH        = 1200;
-const int SCREEN_HEIGHT       = 675;
-const int FONT_SIZE           = 24;
-const int DESIRED_CHANNEL     = 2;
-const int DESIRED_SAMPLE_RATE = 44100;
-const int DESIRED_SAMPLE_SIZE = 32;
+    // Window management variables
+    bool windowActive;
+    Rectangle windowBounds;
+    Vector2 panOffset;
+    bool dragMode;
+    bool supportDrag;
 
-typedef enum RecordingState {
-    IDLE,
-    RECORDING,
-    RECORDED,
-    PAUSE,
-    RESET,
-    PLAYBACK,
-    PLAYING
-} RecordingState;
+    // UI variables
+    bool dirPathEditMode;
+    char dirPathText[1024];
 
-#define MAX_SAMPLE_LEN 1024*1024
-typedef struct Samples {
-    float data[MAX_SAMPLE_LEN];
-    int length;
-} Samples;
+    int filesListScrollIndex;
+    bool filesListEditMode;
+    int filesListActive;
 
-typedef struct Record {
-    char name[64];
-    Sound sound; 
-    float volume;
-} Record;
+    bool fileNameEditMode;
+    char fileNameText[1024];
+    bool SelectFilePressed;
+    bool CancelFilePressed;
+    int fileTypeActive;
+    int itemFocused;
 
-#define MAX_RECORDED_SOUND 10
-typedef struct Records {
-    Record data[MAX_RECORDED_SOUND];
-    int length;
-} Records;
+    // Custom state variables
+    FilePathList dirFiles;
+    char filterExt[256];
+    char dirPathTextCopy[1024];
+    char fileNameTextCopy[1024];
 
-#define MAX_AMPLITUDES 512
-typedef struct Amplitudes {
-    float data[MAX_AMPLITUDES];
-    int start_index;
-    int end_index;
-} Amplitudes;
+    int prevFilesListActive;
 
-typedef struct AudioFrame {
-    float left;
-    float right;
-} AudioFrame;
+    bool saveFileMode;
 
-RecordingState state           = IDLE;
-SDL_AudioStream *record_stream = NULL;
-Samples samples                = {0};
-Records recorded_audio_list    = {0};
-Amplitudes amplitudes          = {0};
-static bool is_recording       = false;
-bool exit_window               = {0};
-float base_record_time_second  = -1;
-float global_avg               = 0;
+} GuiWindowFileDialogState;
 
-bool is_first_record()
-{
-    return base_record_time_second == -1;
+#ifdef __cplusplus
+extern "C" {            // Prevents name mangling of functions
+#endif
+
+//----------------------------------------------------------------------------------
+// Defines and Macros
+//----------------------------------------------------------------------------------
+//...
+
+//----------------------------------------------------------------------------------
+// Types and Structures Definition
+//----------------------------------------------------------------------------------
+// ...
+
+//----------------------------------------------------------------------------------
+// Global Variables Definition
+//----------------------------------------------------------------------------------
+//...
+
+//----------------------------------------------------------------------------------
+// Module Functions Declaration
+//----------------------------------------------------------------------------------
+GuiWindowFileDialogState InitGuiWindowFileDialog(const char *initPath);
+void GuiWindowFileDialog(GuiWindowFileDialogState *state);
+
+#ifdef __cplusplus
 }
+#endif
 
-void handle_sigint(int sig)
-{
-    exit_window = true;
-}
+#endif // GUI_WINDOW_FILE_DIALOG_H
 
-void append_amplitudes(float new_data)
+/***********************************************************************************
+*
+*   GUI_WINDOW_FILE_DIALOG IMPLEMENTATION
+*
+************************************************************************************/
+#if defined(GUI_WINDOW_FILE_DIALOG_IMPLEMENTATION)
+
+#include "raygui.h"
+
+#include <string.h>     // Required for: strcpy()
+
+//----------------------------------------------------------------------------------
+// Defines and Macros
+//----------------------------------------------------------------------------------
+#define MAX_DIRECTORY_FILES    2048
+#define MAX_ICON_PATH_LENGTH    512
+#ifdef _WIN32
+#define PATH_SEPERATOR "\\"
+#else
+#define PATH_SEPERATOR "/"
+#endif
+
+//----------------------------------------------------------------------------------
+// Types and Structures Definition
+//----------------------------------------------------------------------------------
+#if defined(USE_CUSTOM_LISTVIEW_FILEINFO)
+// Detailed file info type
+typedef struct FileInfo {
+    const char *name;
+    int size;
+    int modTime;
+    int type;
+    int icon;
+} FileInfo;
+#else
+// Filename only
+typedef char *FileInfo;             // Files are just a path string
+#endif
+
+//----------------------------------------------------------------------------------
+// Global Variables Definition
+//----------------------------------------------------------------------------------
+FileInfo *dirFilesIcon = NULL;      // Path string + icon (for fancy drawing)
+
+//----------------------------------------------------------------------------------
+// Internal Module Functions Definition
+//----------------------------------------------------------------------------------
+// Read files in new path
+static void ReloadDirectoryFiles(GuiWindowFileDialogState *state);
+
+#if defined(USE_CUSTOM_LISTVIEW_FILEINFO)
+// List View control for files info with extended parameters
+static int GuiListViewFiles(Rectangle bounds, FileInfo *files, int count, int *focus, int *scrollIndex, int active);
+#endif
+
+//----------------------------------------------------------------------------------
+// Module Functions Definition
+//----------------------------------------------------------------------------------
+GuiWindowFileDialogState InitGuiWindowFileDialog(const char *initPath)
 {
-    if (amplitudes.start_index == 0 && amplitudes.end_index == 0)
+    GuiWindowFileDialogState state = { 0 };
+
+    // Init window data
+    state.windowBounds = (Rectangle){ GetScreenWidth()/2 - 440/2, GetScreenHeight()/2 - 310/2, 440, 310 };
+    state.windowActive = false;
+    state.supportDrag = true;
+    state.dragMode = false;
+    state.panOffset = (Vector2){ 0, 0 };
+
+    // Init path data
+    state.dirPathEditMode = false;
+    state.filesListActive = -1;
+    state.prevFilesListActive = state.filesListActive;
+    state.filesListScrollIndex = 0;
+
+    state.fileNameEditMode = false;
+
+    state.SelectFilePressed = false;
+    state.CancelFilePressed = false;
+
+    state.fileTypeActive = 0;
+
+    strcpy(state.fileNameText, "\0");
+
+    // Custom variables initialization
+    if (initPath && DirectoryExists(initPath))
     {
-        amplitudes.data[amplitudes.end_index++] = new_data;
-        return;
+        strcpy(state.dirPathText, initPath);
     }
-
-    if (amplitudes.end_index >= MAX_AMPLITUDES) {
-        amplitudes.end_index = 0;
-        amplitudes.data[amplitudes.end_index++] = new_data;
-        amplitudes.start_index = amplitudes.end_index + 1;
-        return;
+    else if (initPath && FileExists(initPath))
+    {
+        strcpy(state.dirPathText, GetDirectoryPath(initPath));
+        strcpy(state.fileNameText, GetFileName(initPath));
     }
+    else strcpy(state.dirPathText, GetWorkingDirectory());
 
-    amplitudes.data[amplitudes.end_index++] = new_data;
-    if (amplitudes.start_index >= amplitudes.end_index)
+    // TODO: Why we keep a copy?
+    strcpy(state.dirPathTextCopy, state.dirPathText);
+    strcpy(state.fileNameTextCopy, state.fileNameText);
+
+    state.filterExt[0] = '\0';
+    //strcpy(state.filterExt, "all");
+
+    state.dirFiles.count = 0;
+
+    return state;
+}
+
+// Update and draw file dialog
+void GuiWindowFileDialog(GuiWindowFileDialogState *state)
+{
+    if (state->windowActive)
     {
-        amplitudes.start_index = (amplitudes.start_index + 1) % MAX_AMPLITUDES;
-    }
-}
-
-void music_callback(void *buffer_data, unsigned int frame_count)
-{
-    AudioFrame *frames = (AudioFrame*)buffer_data;
-    float avg = 0;
-    for(size_t i = 0; i < frame_count; ++i) 
-    {
-        float v = frames[i].left;
-        avg += v*v;
-    }
-    global_avg = sqrtf(avg / frame_count);
-
-    append_amplitudes(global_avg);
-}
-
-
-void SDL_record_callback(void *userdata, SDL_AudioStream *stream, int additional_amount, int total_amount)
-{
-    (void)userdata;
-
-    int new_sample_count = additional_amount / sizeof(float);
-    int remaining_sample_count = MAX_SAMPLE_LEN - samples.length;
-
-    if (new_sample_count > remaining_sample_count) new_sample_count = remaining_sample_count;
-    if (new_sample_count <= 0) return;
-    
-    int got = SDL_GetAudioStreamData(stream, &samples.data[samples.length], new_sample_count*sizeof(float));
-    samples.length += got/sizeof(float);
-}
-
-void append_record(Record record)
-{
-    if (recorded_audio_list.length >= MAX_RECORDED_SOUND) 
-    {
-        printf("TODO: Implement dynamic sounds array\n");
-        --recorded_audio_list.length;
-    }; 
-    recorded_audio_list.data[recorded_audio_list.length++] = record;
-}
-
-const float DEFAULT_VOLUME = 1.0f;
-
-Record capture_recorded() 
-{
-    Wave wave       = {0};
-    wave.frameCount = samples.length/2;
-    wave.sampleRate = DESIRED_SAMPLE_RATE;
-    wave.sampleSize = DESIRED_SAMPLE_SIZE;
-    wave.channels   = DESIRED_CHANNEL;
-    wave.data       = samples.data;
-
-    Sound new_sound = LoadSoundFromWave(wave);
-    SetSoundVolume(new_sound, DEFAULT_VOLUME);
-
-    Record record = {0};
-    sprintf(record.name, "Item %d", recorded_audio_list.length);
-    record.sound = new_sound;
-    record.volume = DEFAULT_VOLUME;
-    return record ;
-}
-
-bool start_mic_recording()
-{
-    assert(record_stream != NULL);
-    if (is_recording) return true;
-    if (!SDL_ResumeAudioStreamDevice(record_stream))
-    {
-        fprintf(stderr, "SDL_ResumeAudioStreamDevice(record_stream), reason: %s\n", SDL_GetError());
-        return false;
-    }
-    is_recording = true;
-    return true;
-}
-
-bool pause_mic_recording()
-{
-    assert(record_stream != NULL);
-    if (!is_recording) return true;
-    if (!SDL_PauseAudioStreamDevice(record_stream))
-    {
-        fprintf(stderr, "SDL_PauseAudioStreamDevice(record_stream), reason: %s\n", SDL_GetError());
-        return false;
-    }
-    is_recording = false;
-    return true;
-}
-
-void* PlaySoundWithLoopback(void* arg) 
-{
-    while (true)
-    {
-        // NOTE(wesly): maybe need mutex here 
-        for (int i = 0; i < recorded_audio_list.length; ++i) 
+        // Update window dragging
+        //----------------------------------------------------------------------------------------
+        if (state->supportDrag)
         {
-            Record *rec = &recorded_audio_list.data[i];
-            SetSoundVolume(rec->sound, rec->volume);
-            if (!IsSoundPlaying(rec->sound)) {
-                PlaySound(rec->sound);
+            Vector2 mousePosition = GetMousePosition();
+
+            if (IsMouseButtonPressed(MOUSE_LEFT_BUTTON))
+            {
+                // Window can be dragged from the top window bar
+                if (CheckCollisionPointRec(mousePosition, (Rectangle){ state->windowBounds.x, state->windowBounds.y, (float)state->windowBounds.width, RAYGUI_WINDOWBOX_STATUSBAR_HEIGHT }))
+                {
+                    state->dragMode = true;
+                    state->panOffset.x = mousePosition.x - state->windowBounds.x;
+                    state->panOffset.y = mousePosition.y - state->windowBounds.y;
+                }
             }
-        };
+
+            if (state->dragMode)
+            {
+                state->windowBounds.x = (mousePosition.x - state->panOffset.x);
+                state->windowBounds.y = (mousePosition.y - state->panOffset.y);
+
+                // Check screen limits to avoid moving out of screen
+                if (state->windowBounds.x < 0) state->windowBounds.x = 0;
+                else if (state->windowBounds.x > (GetScreenWidth() - state->windowBounds.width)) state->windowBounds.x = GetScreenWidth() - state->windowBounds.width;
+
+                if (state->windowBounds.y < 0) state->windowBounds.y = 0;
+                else if (state->windowBounds.y > (GetScreenHeight() - state->windowBounds.height)) state->windowBounds.y = GetScreenHeight() - state->windowBounds.height;
+
+                if (IsMouseButtonReleased(MOUSE_LEFT_BUTTON)) state->dragMode = false;
+            }
+        }
+        //----------------------------------------------------------------------------------------
+
+        // Load dirFilesIcon and state->dirFiles lazily on windows open
+        // NOTE: They are automatically unloaded at fileDialog closing
+        //----------------------------------------------------------------------------------------
+        if (dirFilesIcon == NULL)
+        {
+            dirFilesIcon = (FileInfo *)RL_CALLOC(MAX_DIRECTORY_FILES, sizeof(FileInfo));    // Max files to read
+            for (int i = 0; i < MAX_DIRECTORY_FILES; i++) dirFilesIcon[i] = (char *)RL_CALLOC(MAX_ICON_PATH_LENGTH, 1);    // Max file name length
+        }
+
+        // Load current directory files
+        if (state->dirFiles.paths == NULL) ReloadDirectoryFiles(state);
+        //----------------------------------------------------------------------------------------
+
+        // Draw window and controls
+        //----------------------------------------------------------------------------------------
+        state->windowActive = !GuiWindowBox(state->windowBounds, "#198# Select File Dialog");
+
+        // Draw previous directory button + logic
+        if (GuiButton((Rectangle){ state->windowBounds.x + state->windowBounds.width - 48, state->windowBounds.y + 24 + 12, 40, 24 }, "< .."))
+        {
+            // Move dir path one level up
+            strcpy(state->dirPathText, GetPrevDirectoryPath(state->dirPathText));
+
+            // Reload directory files (frees previous list)
+            ReloadDirectoryFiles(state);
+
+            state->filesListActive = -1;
+            memset(state->fileNameText, 0, 1024);
+            memset(state->fileNameTextCopy, 0, 1024);
+        }
+
+        // Draw current directory text box info + path editing logic
+        if (GuiTextBox((Rectangle){ state->windowBounds.x + 8, state->windowBounds.y + 24 + 12, state->windowBounds.width - 48 - 16, 24 }, state->dirPathText, 1024, state->dirPathEditMode))
+        {
+            if (state->dirPathEditMode)
+            {
+                // Verify if a valid path has been introduced
+                if (DirectoryExists(state->dirPathText))
+                {
+                    // Reload directory files (frees previous list)
+                    ReloadDirectoryFiles(state);
+
+                    strcpy(state->dirPathTextCopy, state->dirPathText);
+                }
+                else strcpy(state->dirPathText, state->dirPathTextCopy);
+            }
+
+            state->dirPathEditMode = !state->dirPathEditMode;
+        }
+
+        // List view elements are aligned left
+        int prevTextAlignment = GuiGetStyle(LISTVIEW, TEXT_ALIGNMENT);
+        int prevElementsHeight = GuiGetStyle(LISTVIEW, LIST_ITEMS_HEIGHT);
+        GuiSetStyle(LISTVIEW, TEXT_ALIGNMENT, TEXT_ALIGN_LEFT);
+        GuiSetStyle(LISTVIEW, LIST_ITEMS_HEIGHT, 24);
+# if defined(USE_CUSTOM_LISTVIEW_FILEINFO)
+        state->filesListActive = GuiListViewFiles((Rectangle){ state->position.x + 8, state->position.y + 48 + 20, state->windowBounds.width - 16, state->windowBounds.height - 60 - 16 - 68 }, fileInfo, state->dirFiles.count, &state->itemFocused, &state->filesListScrollIndex, state->filesListActive);
+# else
+        GuiListViewEx((Rectangle){ state->windowBounds.x + 8, state->windowBounds.y + 48 + 20, state->windowBounds.width - 16, state->windowBounds.height - 60 - 16 - 68 }, 
+                      (char**)dirFilesIcon, state->dirFiles.count, &state->filesListScrollIndex, &state->filesListActive, &state->itemFocused);
+# endif
+        GuiSetStyle(LISTVIEW, TEXT_ALIGNMENT, prevTextAlignment);
+        GuiSetStyle(LISTVIEW, LIST_ITEMS_HEIGHT, prevElementsHeight);
+
+        // Check if a path has been selected, if it is a directory, move to that directory (and reload paths)
+        if ((state->filesListActive >= 0) && (state->filesListActive != state->prevFilesListActive))
+            //&& (IsMouseButtonPressed(MOUSE_LEFT_BUTTON) || IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_DPAD_A)))
+        {
+            strcpy(state->fileNameText, GetFileName(state->dirFiles.paths[state->filesListActive]));
+
+            if (DirectoryExists(TextFormat("%s/%s", state->dirPathText, state->fileNameText)))
+            {
+                if (TextIsEqual(state->fileNameText, "..")) strcpy(state->dirPathText, GetPrevDirectoryPath(state->dirPathText));
+                else strcpy(state->dirPathText, TextFormat("%s/%s", (strcmp(state->dirPathText, "/") == 0)? "" : state->dirPathText, state->fileNameText));
+
+                strcpy(state->dirPathTextCopy, state->dirPathText);
+
+                // Reload directory files (frees previous list)
+                ReloadDirectoryFiles(state);
+
+                strcpy(state->dirPathTextCopy, state->dirPathText);
+
+                state->filesListActive = -1;
+                strcpy(state->fileNameText, "\0");
+                strcpy(state->fileNameTextCopy, state->fileNameText);
+            }
+
+            state->prevFilesListActive = state->filesListActive;
+        }
+
+        // Draw bottom controls
+        //--------------------------------------------------------------------------------------
+        GuiLabel((Rectangle){ state->windowBounds.x + 8, state->windowBounds.y + state->windowBounds.height - 68, 60, 24 }, "File name:");
+        if (GuiTextBox((Rectangle){ state->windowBounds.x + 72, state->windowBounds.y + state->windowBounds.height - 68, state->windowBounds.width - 184, 24 }, state->fileNameText, 128, state->fileNameEditMode))
+        {
+            if (*state->fileNameText)
+            {
+                // Verify if a valid filename has been introduced
+                if (FileExists(TextFormat("%s/%s", state->dirPathText, state->fileNameText)))
+                {
+                    // Select filename from list view
+                    for (unsigned int i = 0; i < state->dirFiles.count; i++)
+                    {
+                        if (TextIsEqual(state->fileNameText, state->dirFiles.paths[i]))
+                        {
+                            state->filesListActive = i;
+                            strcpy(state->fileNameTextCopy, state->fileNameText);
+                            break;
+                        }
+                    }
+                }
+                else if (!state->saveFileMode)
+                {
+                    strcpy(state->fileNameText, state->fileNameTextCopy);
+                }
+            }
+
+            state->fileNameEditMode = !state->fileNameEditMode;
+        }
+
+        GuiLabel((Rectangle){ state->windowBounds.x + 8, state->windowBounds.y + state->windowBounds.height - 24 - 12, 68, 24 }, "File filter:");
+        GuiComboBox((Rectangle){ state->windowBounds.x + 72, state->windowBounds.y + state->windowBounds.height - 24 - 12, state->windowBounds.width - 184, 24 }, "All files", &state->fileTypeActive);
+
+        state->SelectFilePressed = GuiButton((Rectangle){ state->windowBounds.x + state->windowBounds.width - 96 - 8, state->windowBounds.y + state->windowBounds.height - 68, 96, 24 }, "Select");
+
+        if (GuiButton((Rectangle){ state->windowBounds.x + state->windowBounds.width - 96 - 8, state->windowBounds.y + state->windowBounds.height - 24 - 12, 96, 24 }, "Cancel")) state->windowActive = false;
+        //--------------------------------------------------------------------------------------
+
+        // Exit on file selected
+        if (state->SelectFilePressed) state->windowActive = false;
+
+        // File dialog has been closed, free all memory before exit
+        if (!state->windowActive)
+        {
+            // Free dirFilesIcon memory
+            for (int i = 0; i < MAX_DIRECTORY_FILES; i++) RL_FREE(dirFilesIcon[i]);
+
+            RL_FREE(dirFilesIcon);
+            dirFilesIcon = NULL;
+
+            // Unload directory file paths
+            UnloadDirectoryFiles(state->dirFiles);
+
+            // Reset state variables
+            state->dirFiles.count = 0;
+            state->dirFiles.paths = NULL;
+        }
     }
 }
 
-bool stop_mic_recording()
+// Compare two files from a directory
+static inline int FileCompare(const char *d1, const char *d2, const char *dir)
 {
-    assert(record_stream != NULL);
-    if (!SDL_PauseAudioStreamDevice(record_stream))
-    {
-        fprintf(stderr, "SDL_PauseAudioStreamDevice(record_stream), reason: %s\n", SDL_GetError());
-        return false;
-    }
-    is_recording = false;
-    Record captured = capture_recorded();
-    append_record(captured);
-    samples.length = 0;
-    return true;
+    const bool b1 = DirectoryExists(TextFormat("%s/%s", dir, d1));
+    const bool b2 = DirectoryExists(TextFormat("%s/%s", dir, d2));
+
+    if (b1 && !b2) return -1;
+    if (!b1 && b2) return 1;
+
+    if (!FileExists(TextFormat("%s/%s", dir, d1))) return 1;
+    if (!FileExists(TextFormat("%s/%s", dir, d2))) return -1;
+
+    return strcmp(d1, d2);
 }
 
-void InitSDLAudio()
+// Read files in new path
+static void ReloadDirectoryFiles(GuiWindowFileDialogState *state)
 {
-    if (!SDL_Init(SDL_INIT_AUDIO))
-    {
-        fprintf(stderr, "Failed to initialize SDL: %s\n", SDL_GetError());
-        exit(0);
-    }
+    UnloadDirectoryFiles(state->dirFiles);
 
-    SDL_AudioSpec desired_spec = {0};
-    SDL_zero(desired_spec);
-    desired_spec.format = SDL_AUDIO_F32;
-    desired_spec.channels = DESIRED_CHANNEL;
-    desired_spec.freq = DESIRED_SAMPLE_RATE;
-    record_stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, &desired_spec, &SDL_record_callback, NULL);
-    if (!record_stream) 
+    state->dirFiles = LoadDirectoryFilesEx(state->dirPathText, (state->filterExt[0] == '\0')? NULL : state->filterExt, false);
+    state->itemFocused = 0;
+
+    // Reset dirFilesIcon memory
+    for (int i = 0; i < MAX_DIRECTORY_FILES; i++) memset(dirFilesIcon[i], 0, MAX_ICON_PATH_LENGTH);
+
+    // Copy paths as icon + fileNames into dirFilesIcon
+    for (unsigned int i = 0; i < state->dirFiles.count; i++)
     {
-        fprintf(stderr, "Failed to OpenAudioDeviceStream record, reason: %s\n", SDL_GetError());
-        exit(0);
-    } 
+        if (IsPathFile(state->dirFiles.paths[i]))
+        {
+            // Path is a file, a file icon for convenience (for some recognized extensions)
+            if (IsFileExtension(state->dirFiles.paths[i], ".png;.bmp;.tga;.gif;.jpg;.jpeg;.psd;.hdr;.qoi;.dds;.pkm;.ktx;.pvr;.astc"))
+            {
+                strcpy(dirFilesIcon[i], TextFormat("#12#%s", GetFileName(state->dirFiles.paths[i])));
+            }
+            else if (IsFileExtension(state->dirFiles.paths[i], ".wav;.mp3;.ogg;.flac;.xm;.mod;.it;.wma;.aiff"))
+            {
+                strcpy(dirFilesIcon[i], TextFormat("#11#%s", GetFileName(state->dirFiles.paths[i])));
+            }
+            else if (IsFileExtension(state->dirFiles.paths[i], ".txt;.info;.md;.nfo;.xml;.json;.c;.cpp;.cs;.lua;.py;.glsl;.vs;.fs"))
+            {
+                strcpy(dirFilesIcon[i], TextFormat("#10#%s", GetFileName(state->dirFiles.paths[i])));
+            }
+            else if (IsFileExtension(state->dirFiles.paths[i], ".exe;.bin;.raw;.msi"))
+            {
+                strcpy(dirFilesIcon[i], TextFormat("#200#%s", GetFileName(state->dirFiles.paths[i])));
+            }
+            else strcpy(dirFilesIcon[i], TextFormat("#218#%s", GetFileName(state->dirFiles.paths[i])));
+        }
+        else
+        {
+            // Path is a directory, add a directory icon
+            strcpy(dirFilesIcon[i], TextFormat("#1#%s", GetFileName(state->dirFiles.paths[i])));
+        }
+    }
 }
 
-int DrawRecordedList(int *scrollIndex, int *active)
+#if defined(USE_CUSTOM_LISTVIEW_FILEINFO)
+// List View control for files info with extended parameters
+static int GuiListViewFiles(Rectangle bounds, FileInfo *files, int count, int *focus, int *scrollIndex, int *active)
 {
-    const int count = recorded_audio_list.length;
-    Record *items = recorded_audio_list.data;
-    int *focus = NULL;
-    int itemFocused = (focus == NULL)? -1 : *focus;
-
-    int result = 0; // need to reset
-    Rectangle bounds = {20, 70, 300, 580};
+    int result = 0;
     GuiState state = guiState;
+    int itemFocused = (focus == NULL)? -1 : *focus;
+    int itemSelected = *active;
 
-    int prevListItemsHeightStyle = GuiGetStyle(LISTVIEW, LIST_ITEMS_HEIGHT);
-    GuiSetStyle(LISTVIEW, LIST_ITEMS_HEIGHT, 80);
-
-    // Check if scroll bar is needed
+    // Check if we need a scroll bar
     bool useScrollBar = false;
-    if ((GuiGetStyle(LISTVIEW, LIST_ITEMS_HEIGHT) + GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING))*count > bounds.height) useScrollBar = true;
+    if ((GuiGetStyle(LISTVIEW, LIST_ITEMS_HEIGHT) + GuiGetStyle(LISTVIEW, LIST_ITEMS_PADDING))*count > bounds.height) useScrollBar = true;
 
     // Define base item rectangle [0]
     Rectangle itemBounds = { 0 };
-    itemBounds.x = bounds.x + GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING);
-    itemBounds.y = bounds.y + GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING) + GuiGetStyle(DEFAULT, BORDER_WIDTH);
-    itemBounds.width = bounds.width - 2*GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING) - GuiGetStyle(DEFAULT, BORDER_WIDTH);
-    itemBounds.height = (float)GuiGetStyle(LISTVIEW, LIST_ITEMS_HEIGHT);
+    itemBounds.x = bounds.x + GuiGetStyle(LISTVIEW, LIST_ITEMS_PADDING);
+    itemBounds.y = bounds.y + GuiGetStyle(LISTVIEW, LIST_ITEMS_PADDING) + GuiGetStyle(DEFAULT, BORDER_WIDTH);
+    itemBounds.width = bounds.width - 2*GuiGetStyle(LISTVIEW, LIST_ITEMS_PADDING) - GuiGetStyle(DEFAULT, BORDER_WIDTH);
+    itemBounds.height = GuiGetStyle(LISTVIEW, LIST_ITEMS_HEIGHT);
     if (useScrollBar) itemBounds.width -= GuiGetStyle(LISTVIEW, SCROLLBAR_WIDTH);
 
     // Get items on the list
-    int visibleItems = (int)bounds.height/(GuiGetStyle(LISTVIEW, LIST_ITEMS_HEIGHT) + GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING));
+    int visibleItems = bounds.height/(GuiGetStyle(LISTVIEW, LIST_ITEMS_HEIGHT) + GuiGetStyle(LISTVIEW, LIST_ITEMS_PADDING));
     if (visibleItems > count) visibleItems = count;
 
     int startIndex = (scrollIndex == NULL)? 0 : *scrollIndex;
@@ -279,14 +496,14 @@ int DrawRecordedList(int *scrollIndex, int *active)
 
     // Update control
     //--------------------------------------------------------------------
-    if ((state != STATE_DISABLED) && !guiLocked && !guiControlExclusiveMode)
+    if ((state != GUI_STATE_DISABLED) && !guiLocked)
     {
-        Vector2 mousePoint = GUI_POINTER_POSITION;
+        Vector2 mousePoint = GetMousePosition();
 
         // Check mouse inside list view
         if (CheckCollisionPointRec(mousePoint, bounds))
         {
-            state = STATE_FOCUSED;
+            state = GUI_STATE_FOCUSED;
 
             // Check focused and selected item
             for (int i = 0; i < visibleItems; i++)
@@ -294,17 +511,18 @@ int DrawRecordedList(int *scrollIndex, int *active)
                 if (CheckCollisionPointRec(mousePoint, itemBounds))
                 {
                     itemFocused = startIndex + i;
+                    if (IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) itemSelected = startIndex + i;
                     break;
                 }
 
                 // Update item rectangle y position for next item
-                itemBounds.y += (GuiGetStyle(LISTVIEW, LIST_ITEMS_HEIGHT) + GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING));
+                itemBounds.y += (GuiGetStyle(LISTVIEW, LIST_ITEMS_HEIGHT) + GuiGetStyle(LISTVIEW, LIST_ITEMS_PADDING));
             }
 
             if (useScrollBar)
             {
-                float scrollDelta = GUI_SCROLL_DELTA;
-                startIndex -= (int)scrollDelta;
+                int wheelMove = GetMouseWheelMove();
+                startIndex -= wheelMove;
 
                 if (startIndex < 0) startIndex = 0;
                 else if (startIndex > (count - visibleItems)) startIndex = count - visibleItems;
@@ -316,73 +534,60 @@ int DrawRecordedList(int *scrollIndex, int *active)
         else itemFocused = -1;
 
         // Reset item rectangle y to [0]
-        itemBounds.y = bounds.y + GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING) + GuiGetStyle(DEFAULT, BORDER_WIDTH);
+        itemBounds.y = bounds.y + GuiGetStyle(LISTVIEW, LIST_ITEMS_PADDING) + GuiGetStyle(DEFAULT, BORDER_WIDTH);
     }
     //--------------------------------------------------------------------
 
     // Draw control
     //--------------------------------------------------------------------
-    {
-        GuiSetStyle(DEFAULT, TEXT_SIZE, 30);
-        GuiDrawText("Recorded List", (Rectangle) {0, 10, bounds.width, 50}, TEXT_ALIGN_CENTER, GetColor(GuiGetStyle(LISTVIEW, TEXT_COLOR_NORMAL)));
-        GuiSetStyle(DEFAULT, TEXT_SIZE, 16);
-    }
-    GuiDrawRectangle(bounds, GuiGetStyle(LISTVIEW, BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER)), GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));     // Draw background
-    //--------------------------------------------------------------------
+    DrawRectangleRec(bounds, GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));     // Draw background
+    DrawRectangleLinesEx(bounds, GuiGetStyle(DEFAULT, BORDER_WIDTH), Fade(GetColor(GuiGetStyle(LISTVIEW, BORDER + state*3)), guiAlpha));
 
-    const int previousTextSize = GuiGetStyle(DEFAULT, TEXT_SIZE);
-    GuiSetStyle(DEFAULT, TEXT_SIZE, 20);
-    
+    // TODO: Draw list view header with file sections: icon+name | size | type | modTime
+
     // Draw visible items
-    for (int i = 0; ((i < visibleItems) && (items != NULL)); i++)
+    for (int i = 0; i < visibleItems; i++)
     {
-        GuiDrawRectangle(itemBounds, GuiGetStyle(LISTVIEW, LIST_ITEMS_BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER_COLOR_NORMAL)), BLANK);
-
-        Rectangle textBounds = GetTextBounds(LISTVIEW, itemBounds);
-        const int textPadding = 10;
-        textBounds.x += textPadding;
-        textBounds.width -= textPadding;
-
-        // Draw item
-        if (((startIndex + i) == itemFocused)) // Item is hovered
+        if (state == GUI_STATE_DISABLED)
         {
-            GuiDrawRectangle(itemBounds, GuiGetStyle(LISTVIEW, LIST_ITEMS_BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER_COLOR_FOCUSED)), GetColor(GuiGetStyle(LISTVIEW, BASE_COLOR_FOCUSED)));
-            GuiDrawText(items[startIndex + i].name, textBounds, TEXT_ALIGN_LEFT, GetColor(GuiGetStyle(LISTVIEW, TEXT_COLOR_NORMAL)));
-        } 
-        else 
-        {
-            GuiDrawRectangle(itemBounds, GuiGetStyle(LISTVIEW, LIST_ITEMS_BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER_COLOR_NORMAL)), GetColor(GuiGetStyle(LISTVIEW, BASE_COLOR_NORMAL)));
-            GuiDrawText(items[startIndex + i].name, textBounds, TEXT_ALIGN_LEFT, GetColor(GuiGetStyle(LISTVIEW, TEXT_COLOR_NORMAL)));
+            if ((startIndex + i) == itemSelected)
+            {
+                DrawRectangleRec(itemBounds, Fade(GetColor(GuiGetStyle(LISTVIEW, BASE_COLOR_DISABLED)), guiAlpha));
+                DrawRectangleLinesEx(itemBounds, GuiGetStyle(LISTVIEW, BORDER_WIDTH), Fade(GetColor(GuiGetStyle(LISTVIEW, BORDER_COLOR_DISABLED)), guiAlpha));
+            }
+
+            // TODO: Draw full file info line: icon+name | size | type | modTime
+
+            GuiDrawText(files[startIndex + i].name, GetTextBounds(DEFAULT, itemBounds), GuiGetStyle(LISTVIEW, TEXT_ALIGNMENT), Fade(GetColor(GuiGetStyle(LISTVIEW, TEXT_COLOR_DISABLED)), guiAlpha));
         }
-
-        // Slider
+        else
         {
-            const int sliderWidth = 200;
-            Rectangle bounds = {itemBounds.x + (itemBounds.width - sliderWidth), itemBounds.y+itemBounds.height/2-(30/2), sliderWidth, 30};
+            if ((startIndex + i) == itemSelected)
+            {
+                // Draw item selected
+                DrawRectangleRec(itemBounds, Fade(GetColor(GuiGetStyle(LISTVIEW, BASE_COLOR_PRESSED)), guiAlpha));
+                DrawRectangleLinesEx(itemBounds, GuiGetStyle(LISTVIEW, BORDER_WIDTH), Fade(GetColor(GuiGetStyle(LISTVIEW, BORDER_COLOR_PRESSED)), guiAlpha));
 
-            const char *textLeft = GuiIconText(ICON_AUDIO_MUTED, NULL);
-            Rectangle textLeftBounds = { 0 };
-            textLeftBounds.width = (float)GuiGetTextWidth(textLeft);
-            textLeftBounds.height = (float)GuiGetStyle(DEFAULT, TEXT_SIZE);
-            textLeftBounds.x = bounds.x + GuiGetStyle(SLIDER, TEXT_PADDING);
-            textLeftBounds.y = bounds.y + bounds.height/2 - textLeftBounds.height/2;
-            GuiDrawText(textLeft, textLeftBounds, TEXT_ALIGN_LEFT, GetColor(GuiGetStyle(LABEL, TEXT + (state*3))));
+                GuiDrawText(files[startIndex + i].name, GetTextBounds(DEFAULT, itemBounds), GuiGetStyle(LISTVIEW, TEXT_ALIGNMENT), Fade(GetColor(GuiGetStyle(LISTVIEW, TEXT_COLOR_PRESSED)), guiAlpha));
+            }
+            else if ((startIndex + i) == itemFocused)
+            {
+                // Draw item focused
+                DrawRectangleRec(itemBounds, Fade(GetColor(GuiGetStyle(LISTVIEW, BASE_COLOR_FOCUSED)), guiAlpha));
+                DrawRectangleLinesEx(itemBounds, GuiGetStyle(LISTVIEW, BORDER_WIDTH), Fade(GetColor(GuiGetStyle(LISTVIEW, BORDER_COLOR_FOCUSED)), guiAlpha));
 
-            const char *textRight = GuiIconText(ICON_AUDIO, NULL);
-            Rectangle textRightBounds = { 0 };
-            textRightBounds.width = (float)GuiGetTextWidth(textRight);
-            textRightBounds.height = (float)GuiGetStyle(DEFAULT, TEXT_SIZE);
-            textRightBounds.x = bounds.x + bounds.width + GuiGetStyle(SLIDER, TEXT_PADDING) - GuiGetTextWidth(textRight);
-            textRightBounds.y = bounds.y + bounds.height/2 - textRightBounds.height/2;
-            GuiDrawText(textRight, textRightBounds, TEXT_ALIGN_LEFT, GetColor(GuiGetStyle(LABEL, TEXT + (state*3))));
-            GuiSliderBar((Rectangle){bounds.x+textLeftBounds.width, bounds.y, bounds.width - textLeftBounds.width - textRightBounds.width, bounds.height}, NULL, NULL, &items[i].volume, 0, 1);
+                GuiDrawText(files[startIndex + i].name, GetTextBounds(DEFAULT, itemBounds), GuiGetStyle(LISTVIEW, TEXT_ALIGNMENT), Fade(GetColor(GuiGetStyle(LISTVIEW, TEXT_COLOR_FOCUSED)), guiAlpha));
+            }
+            else
+            {
+                // Draw item normal
+                GuiDrawText(files[startIndex + i].name, GetTextBounds(DEFAULT, itemBounds), GuiGetStyle(LISTVIEW, TEXT_ALIGNMENT), Fade(GetColor(GuiGetStyle(LISTVIEW, TEXT_COLOR_NORMAL)), guiAlpha));
+            }
         }
 
         // Update item rectangle y position for next item
-        itemBounds.y += (GuiGetStyle(LISTVIEW, LIST_ITEMS_HEIGHT) + GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING));
+        itemBounds.y += (GuiGetStyle(LISTVIEW, LIST_ITEMS_HEIGHT) + GuiGetStyle(LISTVIEW, LIST_ITEMS_PADDING));
     }
-    GuiSetStyle(DEFAULT, TEXT_SIZE, previousTextSize);
-    GuiSetStyle(LISTVIEW, LIST_ITEMS_HEIGHT, prevListItemsHeightStyle);
 
     if (useScrollBar)
     {
@@ -396,228 +601,24 @@ int DrawRecordedList(int *scrollIndex, int *active)
         float percentVisible = (float)(endIndex - startIndex)/count;
         float sliderSize = bounds.height*percentVisible;
 
-        int prevSliderSize = GuiGetStyle(SCROLLBAR, SCROLL_SLIDER_SIZE);   // Save default slider size
+        int prevSliderSize = GuiGetStyle(SCROLLBAR, SLIDER_WIDTH);  // Save default slider size
         int prevScrollSpeed = GuiGetStyle(SCROLLBAR, SCROLL_SPEED); // Save default scroll speed
-        GuiSetStyle(SCROLLBAR, SCROLL_SLIDER_SIZE, (int)sliderSize);            // Change slider size
+        GuiSetStyle(SCROLLBAR, SLIDER_WIDTH, sliderSize);           // Change slider size
         GuiSetStyle(SCROLLBAR, SCROLL_SPEED, count - visibleItems); // Change scroll speed
 
         startIndex = GuiScrollBar(scrollBarBounds, startIndex, 0, count - visibleItems);
 
         GuiSetStyle(SCROLLBAR, SCROLL_SPEED, prevScrollSpeed); // Reset scroll speed to default
-        GuiSetStyle(SCROLLBAR, SCROLL_SLIDER_SIZE, prevSliderSize); // Reset slider size to default
+        GuiSetStyle(SCROLLBAR, SLIDER_WIDTH, prevSliderSize);  // Reset slider size to default
     }
     //--------------------------------------------------------------------
 
     if (focus != NULL) *focus = itemFocused;
     if (scrollIndex != NULL) *scrollIndex = startIndex;
 
+    *active = itemSelected;
     return result;
 }
+#endif // USE_CUSTOM_LISTVIEW_FILEINFO
 
-void DrawRecordMenu(float time)
-{
-    Rectangle bound = {340, 70, 840, 580};
-    GuiDrawRectangle(bound, GuiGetStyle(LISTVIEW, BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER)), GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));
-    const int padding = 15;
-    Rectangle chartBound = {bound.x+padding, bound.y+padding, bound.width-2*padding, 400};
-    GuiDrawRectangle(chartBound, GuiGetStyle(LISTVIEW, BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER)), GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));
-
-    // Amplitude Bar
-    //--------------------------------------------------------------------
-    const int base_height = chartBound.height;
-    {
-        int i = amplitudes.end_index;
-        int j = 0;
-
-        while (i != amplitudes.start_index)
-        {
-            i = (i - 1); if (i < 0) i = MAX_AMPLITUDES-1;
-            int height = base_height*fabsf(amplitudes.data[i]);
-            float x = chartBound.x+chartBound.width-3*(j+1);
-            if (x < chartBound.x) break;
-
-            DrawRectangle(x, chartBound.y+chartBound.height/2-height/2, 3, height, RED);
-            j += 2;
-        }
-    }
-    DrawRectangle(chartBound.x, chartBound.y+chartBound.height/2, chartBound.width, 1, RED);
-    //--------------------------------------------------------------------
-
-    const int defaultTextSize = GuiGetStyle(DEFAULT, TEXT_SIZE);
-    GuiSetStyle(DEFAULT, TEXT_SIZE, 50);
-    const int minutes = (int)(time/60)%100;
-    const int sec = (int)time%60;
-    const int ms = (int)(time*100) % 100;
-    char text[10] = {0};
-    sprintf(text, "%02d:%02d:%02d", minutes,sec,ms);
-    Rectangle textBound = {chartBound.x, chartBound.y+chartBound.height+padding, chartBound.width, 50};
-    GuiDrawText(text, textBound, TEXT_ALIGN_CENTER, GetColor(GuiGetStyle(LISTVIEW, TEXT_COLOR_NORMAL)));
-    GuiSetStyle(DEFAULT, TEXT_SIZE, defaultTextSize);
-
-    const int size = 40;
-    Rectangle buttonBound = {textBound.x + textBound.width/2 - size/2, textBound.y + textBound.height + padding, size, size};
-
-    // Pause / Resume button
-    //--------------------------------------------------------------------
-    if (state == RECORDING || state == PAUSE)
-    {
-        const char *icon = GuiIconText(ICON_PLAYER_PAUSE, NULL);
-        if (state == PAUSE) icon = GuiIconText(ICON_PLAYER_PLAY, NULL);
-        if (GuiButton((Rectangle){buttonBound.x - size - padding, buttonBound.y, buttonBound.width, buttonBound.height}, icon))
-        {
-            if (state == RECORDING) state = PAUSE;
-            else if (state == PAUSE) state = RECORDING;
-        }
-    }
-    //--------------------------------------------------------------------
-    // Record / Reset button
-    //--------------------------------------------------------------------
-    const char *icon = GuiIconText(ICON_PLAYER_RECORD, NULL);
-    if (state == RECORDING || state == PAUSE) icon = GuiIconText(ICON_OK_TICK, NULL);
-    if (GuiButton(buttonBound, icon))
-    {
-        if (state == RECORDING)
-        {
-            if (is_first_record()) state = RECORDED;
-            else state = RESET;
-        }
-        else if (state == IDLE)      state = RECORDING;
-        else if (state == PAUSE)     state = RECORDING;
-    }
-    //--------------------------------------------------------------------
-}
-
-int main() 
-{
-    signal(SIGINT, handle_sigint);
-    InitWindow(SCREEN_WIDTH, SCREEN_HEIGHT, "Audio Maxxing");
-    InitSDLAudio();
-    InitAudioDevice();
-    SetTargetFPS(60);
-
-    // Music
-    //--------------------------------------------------------------------
-    Music music = LoadMusicStream("assets/sound1.wav");
-    PlayMusicStream(music); PauseMusicStream(music);
-    AttachAudioStreamProcessor(music.stream, music_callback);
-
-    pthread_t audio_player_thread;
-    pthread_create(&audio_player_thread, NULL, &PlaySoundWithLoopback, NULL);
-    pthread_detach(audio_player_thread);
-
-    GuiLoadStyle("styles/amber.rgs");
-    GuiSetStyle(DEFAULT, TEXT_SIZE, 20);
-    GuiEnableTooltip();
-
-    // File Input
-    //--------------------------------------------------------------------
-    // GuiWindowFileDialogState state = GuiInitWindowFileDialog()
-    GuiWindowFileDialogState fileDialogState = InitGuiWindowFileDialog(GetWorkingDirectory());
-
-    float current_record_time_second = 0;
-    int activeRecordedListIndex = -1;
-    int recordedListScrollIndex = 0;
-    while (!exit_window) 
-    {
-        exit_window = WindowShouldClose();
-
-        // Music
-        //--------------------------------------------------------------------
-        UpdateMusicStream(music);
-        if (IsKeyPressed(KEY_SPACE))
-        {
-            if (IsMusicStreamPlaying(music)) PauseMusicStream(music);
-            else ResumeMusicStream(music);
-        }
-
-        // File Input
-        //--------------------------------------------------------------------
-        if (fileDialogState.SelectFilePressed)
-        {
-            if (IsFileExtension(fileDialogState.fileNameText, ".wav"))
-            {
-                printf("Got : %s, %s\n", fileDialogState.fileNameText, fileDialogState.dirPathText);
-            }
-
-            fileDialogState.SelectFilePressed = false;
-        }
-
-        if (!is_first_record() && current_record_time_second <= 0) state = RECORDED;
-
-        switch (state) 
-        {
-            case IDLE:
-                break;
-
-            case RECORDING:
-                if (!start_mic_recording()) 
-                {
-                    // TODO(wesly): Handle error, for now we just exit the program
-                    exit_window = true;
-                    break;
-                }
-                if (is_first_record()) current_record_time_second += GetFrameTime();
-                else current_record_time_second -= GetFrameTime();
-                break;
-
-            case RECORDED:
-                if (!stop_mic_recording())
-                {
-                    // TODO(wesly): Handle error, for now we just exit the program
-                    exit_window = true;
-                    break;
-                }
-
-                if (is_first_record()) base_record_time_second = current_record_time_second;
-                else current_record_time_second = base_record_time_second;
-                state = IDLE;
-                break;
-            case PAUSE:
-                if (!pause_mic_recording()) 
-                {
-                    // TODO(wesly): Handle error, for now we just exit the program
-                    exit_window = true;
-                    break;
-                }
-                break;
-
-            case RESET:
-                is_recording = false;
-                samples.length = 0;
-                current_record_time_second = base_record_time_second;
-                state = IDLE;
-                break;
-
-            case PLAYBACK:
-                // TODO
-                break;
-
-            case PLAYING:
-                // TODO
-                break;
-        }
-
-        BeginDrawing();
-
-            ClearBackground(GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));
-
-            DrawRecordedList(&recordedListScrollIndex, &activeRecordedListIndex);
-
-            DrawRecordMenu(current_record_time_second);
-
-            {
-                if (fileDialogState.windowActive) GuiLock();
-                if (GuiButton((Rectangle){ 1040, 20, 140, 30 }, GuiIconText(ICON_FILE_OPEN, "Open Audio"))) fileDialogState.windowActive = true;
-                GuiUnlock();
-                GuiWindowFileDialog(&fileDialogState);
-            }
-            
-        EndDrawing();
-    }
-
-    UnloadMusicStream(music);
-    CloseAudioDevice();
-    CloseWindow();
-
-    return EXIT_SUCCESS;
-}
+#endif // GUI_FILE_DIALOG_IMPLEMENTATION
