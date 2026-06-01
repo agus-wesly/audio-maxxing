@@ -553,6 +553,25 @@ void DrawRecordMenu(float time)
         GuiDrawText("Frequencies", textBound, TEXT_ALIGN_CENTER, GetColor(GuiGetStyle(DEFAULT, TEXT_COLOR_NORMAL)));
     }
 
+    {
+        Rectangle control_bound = {chartFFTBound.x, chartFFTBound.y+chartFFTBound.height+padding, chartFFTBound.width, chartFFTBound.height};
+        float value = 0.2;
+        int text_width = 2*40;
+        if (GuiSliderBar((Rectangle){control_bound.x+text_width/2, control_bound.y, control_bound.width-text_width, 20}, "00:00", "03:00", &value, 0.0, 1.0))
+        {
+
+        }
+
+        int button_size = 50;
+        int button_total_width = 3*button_size;
+        Rectangle button_bounds = {control_bound.x + control_bound.width/2-button_total_width/2, control_bound.y+20+padding, button_total_width, button_size};
+        GuiSetIconScale(2);
+        GuiButton((Rectangle) {button_bounds.x, button_bounds.y, button_size, button_size}, GuiIconText(ICON_PLAYER_PREVIOUS, NULL));
+        GuiButton((Rectangle) {button_bounds.x+button_size, button_bounds.y, button_size, button_size}, GuiIconText(ICON_PLAYER_PLAY, NULL));
+        GuiButton((Rectangle) {button_bounds.x+button_size+button_size, button_bounds.y, button_size, button_size}, GuiIconText(ICON_PLAYER_NEXT, NULL));
+        GuiSetIconScale(1);
+    }
+
     if (false) {
         const int defaultTextSize = GuiGetStyle(DEFAULT, TEXT_SIZE);
         GuiSetStyle(DEFAULT, TEXT_SIZE, 50);
