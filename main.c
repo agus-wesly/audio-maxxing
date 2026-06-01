@@ -5,6 +5,8 @@
 #include <string.h>
 #include <assert.h>
 #include <pthread.h>
+#include <math.h>
+#include <complex.h>
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_audio.h>
@@ -58,20 +60,58 @@ typedef struct Amplitudes {
     int end_index;
 } Amplitudes;
 
+#define MAX_FREQS 256
+typedef struct Freqs {
+    float data[MAX_FREQS];
+    int length;
+} Freqs;
+
 typedef struct AudioFrame {
     float left;
     float right;
 } AudioFrame;
 
+#define MAX_AUDIO_SAMPLE_LEN 1024
+typedef struct AudioSample {
+    float data[MAX_SAMPLE_LEN];
+    int length;
+} AudioSample;
+
 RecordingState state           = IDLE;
 SDL_AudioStream *record_stream = NULL;
 Samples samples                = {0};
 Records recorded_audio_list    = {0};
+AudioSample audio_samples       = {0};
 Amplitudes amplitudes          = {0};
+Freqs freqs                    = {0};
 static bool is_recording       = false;
 bool exit_window               = {0};
 float base_record_time_second  = -1;
-float global_avg               = 0;
+
+// Fast Fourier Transform
+//--------------------------------------------------------------------
+void fft(float *in, float complex *out, int stride, int n)
+{
+    if (n <= 1) {
+        out[0] = in[0];
+        return;
+    }
+
+    // NOTE(wesly): Must be the power of two
+    assert((n != 0) && ((n & (n - 1)) == 0));
+
+    fft(in, out, stride*2, n/2);
+    fft(in+stride, out+n/2, stride*2, n/2);
+
+    for (int i = 0; i < n/2; i++)
+    {
+        float complex T = cexp(-2.0f*I*M_PI*i/n)*out[i + n/2];
+        float complex left = out[i] + T;
+        float complex right = out[i] - T;
+        out[i] = left;
+        out[i + n/2] = right;
+    }
+}
 
 bool is_first_record()
 {
@@ -85,6 +125,7 @@ void handle_sigint(int sig)
 
 void append_amplitudes(float new_data)
 {
+
     if (amplitudes.start_index == 0 && amplitudes.end_index == 0)
     {
         amplitudes.data[amplitudes.end_index++] = new_data;
@@ -108,17 +149,48 @@ void append_amplitudes(float new_data)
 void music_callback(void *buffer_data, unsigned int frame_count)
 {
     AudioFrame *frames = (AudioFrame*)buffer_data;
+
+    // Amplitudes
+    //--------------------------------------------------------------------
     float avg = 0;
     for(size_t i = 0; i < frame_count; ++i) 
     {
         float v = frames[i].left;
         avg += v*v;
     }
-    global_avg = sqrtf(avg / frame_count);
+    append_amplitudes(sqrtf(avg / frame_count));
 
-    append_amplitudes(global_avg);
+    // Freqs
+    //--------------------------------------------------------------------
+    if (audio_samples.length >= MAX_AUDIO_SAMPLE_LEN) 
+    {
+        float complex out[MAX_AUDIO_SAMPLE_LEN];
+        fft(audio_samples.data, out, 1, MAX_AUDIO_SAMPLE_LEN);
+
+        freqs.length = 0;
+        int end = 20;
+        for (float f = 20.0f; f < MAX_AUDIO_SAMPLE_LEN; f *= 1.06)
+        {
+            int idx = (int)floorf(f);
+            float avg = 0;
+            int n = 0;
+            for (; end <= idx; ++end){
+                avg += cabs(out[end])/MAX_AUDIO_SAMPLE_LEN;
+                ++n;
+            } 
+            avg /= n;
+            if (avg > 0) freqs.data[freqs.length++] = avg;
+        }
+
+        int half_len = audio_samples.length/2;
+        memmove(audio_samples.data, audio_samples.data+half_len, half_len*sizeof(float));
+        audio_samples.length = half_len;
+    }
+    int n = frame_count;
+    if (frame_count > MAX_AUDIO_SAMPLE_LEN) n = MAX_AUDIO_SAMPLE_LEN;
+    if (audio_samples.length + n > MAX_AUDIO_SAMPLE_LEN) n = MAX_AUDIO_SAMPLE_LEN - audio_samples.length;
+    for (int i = 0; i < n; ++i) audio_samples.data[audio_samples.length++] = frames->left;
 }
-
 
 void SDL_record_callback(void *userdata, SDL_AudioStream *stream, int additional_amount, int total_amount)
 {
@@ -243,7 +315,7 @@ void InitSDLAudio()
     } 
 }
 
-int DrawRecordedList(int *scrollIndex, int *active)
+int DrawRecordedList(int *scrollIndex, int *active, Texture2D *giorno_texture)
 {
     const int count = recorded_audio_list.length;
     Record *items = recorded_audio_list.data;
@@ -322,12 +394,15 @@ int DrawRecordedList(int *scrollIndex, int *active)
 
     // Draw control
     //--------------------------------------------------------------------
+    if (false)
     {
         GuiSetStyle(DEFAULT, TEXT_SIZE, 30);
         GuiDrawText("Recorded List", (Rectangle) {0, 10, bounds.width, 50}, TEXT_ALIGN_CENTER, GetColor(GuiGetStyle(LISTVIEW, TEXT_COLOR_NORMAL)));
         GuiSetStyle(DEFAULT, TEXT_SIZE, 16);
+        GuiDrawRectangle(bounds, GuiGetStyle(LISTVIEW, BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER)), GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));     // Draw background
     }
-    GuiDrawRectangle(bounds, GuiGetStyle(LISTVIEW, BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER)), GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));     // Draw background
+    DrawTexturePro(*giorno_texture, (Rectangle) {0, 0, giorno_texture->width, giorno_texture->height}, (Rectangle) {bounds.x, bounds.y, 300, 300}, (Vector2) {0, 0}, 0.0f, WHITE);
+    GuiDrawText("il vento d'oro", (Rectangle){bounds.x, bounds.y+300, 300, 20}, TEXT_ALIGN_CENTER, GetColor(GuiGetStyle(LISTVIEW, TEXT_COLOR_NORMAL)));
     //--------------------------------------------------------------------
 
     const int previousTextSize = GuiGetStyle(DEFAULT, TEXT_SIZE);
@@ -442,63 +517,78 @@ void DrawRecordMenu(float time)
         }
     }
     DrawRectangle(chartAmplitudeBound.x, chartAmplitudeBound.y+chartAmplitudeBound.height/2, chartAmplitudeBound.width, 1, RED);
+    {
+        Rectangle textBound = {chartAmplitudeBound.x, chartAmplitudeBound.y, 100, 30};
+        GuiDrawRectangle(textBound, GuiGetStyle(LISTVIEW, BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER)), GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));
+        GuiDrawText("Amplitudes", textBound, TEXT_ALIGN_CENTER, GetColor(GuiGetStyle(DEFAULT, TEXT_COLOR_NORMAL)));
+    }
     //--------------------------------------------------------------------
 
     // FFT Bar
     //--------------------------------------------------------------------
     Rectangle chartFFTBound = {bound.x+padding, chartAmplitudeBound.y+padding+chartAmplitudeBound.height, bound.width-2*padding, 200};
     GuiDrawRectangle(chartFFTBound, GuiGetStyle(LISTVIEW, BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER)), GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));
-    const int gap = 3;
-    const int items = 30;
+    const int gap = 1;
+    const int items = freqs.length;
     const int total_width = chartFFTBound.width / items;
     const int bar_width = total_width - gap;
-    const int bar_height = 50;
     int x = chartFFTBound.x;
     for (int i = 0; i < items; ++i)
     {
-        DrawRectangle(x+(i*total_width), chartFFTBound.y+chartFFTBound.height-bar_height, bar_width, bar_height, GREEN);
+        float bar_height = freqs.data[i]*64;
+        if (bar_height > 1) bar_height = 1;
+        const float height = bar_height*chartFFTBound.height;
+        DrawRectangle(x+(i*total_width), chartFFTBound.y+chartFFTBound.height-height, bar_width, height, RED);
+    }
+    {
+        Rectangle textBound = {chartFFTBound.x, chartFFTBound.y, 100, 30};
+        GuiDrawRectangle(textBound, GuiGetStyle(LISTVIEW, BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER)), GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));
+        GuiDrawText("Frequencies", textBound, TEXT_ALIGN_CENTER, GetColor(GuiGetStyle(DEFAULT, TEXT_COLOR_NORMAL)));
     }
 
-    const int defaultTextSize = GuiGetStyle(DEFAULT, TEXT_SIZE);
-    GuiSetStyle(DEFAULT, TEXT_SIZE, 50);
-    const int minutes = (int)(time/60)%100;
-    const int sec = (int)time%60;
-    const int ms = (int)(time*100) % 100;
-    char text[10] = {0};
-    sprintf(text, "%02d:%02d:%02d", minutes,sec,ms);
-    Rectangle textBound = {chartFFTBound.x, chartFFTBound.y+chartFFTBound.height+padding, chartFFTBound.width, 50};
-    GuiDrawText(text, textBound, TEXT_ALIGN_CENTER, GetColor(GuiGetStyle(LISTVIEW, TEXT_COLOR_NORMAL)));
-    GuiSetStyle(DEFAULT, TEXT_SIZE, defaultTextSize);
+    if (false) {
+        const int defaultTextSize = GuiGetStyle(DEFAULT, TEXT_SIZE);
+        GuiSetStyle(DEFAULT, TEXT_SIZE, 50);
+        const int minutes = (int)(time/60)%100;
+        const int sec = (int)time%60;
+        const int ms = (int)(time*100) % 100;
+        char text[10] = {0};
+        sprintf(text, "%02d:%02d:%02d", minutes,sec,ms);
+        Rectangle textBound = {chartFFTBound.x, chartFFTBound.y+chartFFTBound.height+padding, chartFFTBound.width, 50};
+        GuiDrawText(text, textBound, TEXT_ALIGN_CENTER, GetColor(GuiGetStyle(LISTVIEW, TEXT_COLOR_NORMAL)));
+        GuiSetStyle(DEFAULT, TEXT_SIZE, defaultTextSize);
 
-    const int size = 40;
-    Rectangle buttonBound = {textBound.x + textBound.width/2 - size/2, textBound.y + textBound.height + padding, size, size};
+        const int size = 40;
+        Rectangle buttonBound = {textBound.x + textBound.width/2 - size/2, textBound.y + textBound.height + padding, size, size};
 
-    // Pause / Resume button
-    //--------------------------------------------------------------------
-    if (state == RECORDING || state == PAUSE)
-    {
-        const char *icon = GuiIconText(ICON_PLAYER_PAUSE, NULL);
-        if (state == PAUSE) icon = GuiIconText(ICON_PLAYER_PLAY, NULL);
-        if (GuiButton((Rectangle){buttonBound.x - size - padding, buttonBound.y, buttonBound.width, buttonBound.height}, icon))
+        // Pause / Resume button
+        //--------------------------------------------------------------------
+        if (state == RECORDING || state == PAUSE)
         {
-            if (state == RECORDING) state = PAUSE;
-            else if (state == PAUSE) state = RECORDING;
+            const char *icon = GuiIconText(ICON_PLAYER_PAUSE, NULL);
+            if (state == PAUSE) icon = GuiIconText(ICON_PLAYER_PLAY, NULL);
+            if (GuiButton((Rectangle){buttonBound.x - size - padding, buttonBound.y, buttonBound.width, buttonBound.height}, icon))
+            {
+                if (state == RECORDING) state = PAUSE;
+                else if (state == PAUSE) state = RECORDING;
+            }
         }
-    }
-    //--------------------------------------------------------------------
-    // Record / Reset button
-    //--------------------------------------------------------------------
-    const char *icon = GuiIconText(ICON_PLAYER_RECORD, NULL);
-    if (state == RECORDING || state == PAUSE) icon = GuiIconText(ICON_OK_TICK, NULL);
-    if (GuiButton(buttonBound, icon))
-    {
-        if (state == RECORDING)
+        //--------------------------------------------------------------------
+        // Record / Reset button
+        //--------------------------------------------------------------------
+        const char *icon = GuiIconText(ICON_PLAYER_RECORD, NULL);
+        if (state == RECORDING || state == PAUSE) icon = GuiIconText(ICON_OK_TICK, NULL);
+        if (GuiButton(buttonBound, icon))
         {
-            if (is_first_record()) state = RECORDED;
-            else state = RESET;
+            if (state == RECORDING)
+            {
+                if (is_first_record()) state = RECORDED;
+                else state = RESET;
+            }
+            else if (state == IDLE)      state = RECORDING;
+            else if (state == PAUSE)     state = RECORDING;
         }
-        else if (state == IDLE)      state = RECORDING;
-        else if (state == PAUSE)     state = RECORDING;
+
     }
     //--------------------------------------------------------------------
 }
@@ -513,7 +603,7 @@ int main()
 
     // Music
     //--------------------------------------------------------------------
-    Music music = LoadMusicStream("assets/sound1.wav");
+    Music music = LoadMusicStream("assets/giorno.wav");
     PlayMusicStream(music); PauseMusicStream(music);
     AttachAudioStreamProcessor(music.stream, music_callback);
 
@@ -524,6 +614,8 @@ int main()
     GuiLoadStyle("styles/amber.rgs");
     GuiSetStyle(DEFAULT, TEXT_SIZE, 20);
     GuiEnableTooltip();
+
+    Texture2D giorno_texture = LoadTexture("assets/giorno1.png");
 
     // File Input
     //--------------------------------------------------------------------
@@ -617,7 +709,7 @@ int main()
 
             ClearBackground(GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));
 
-            DrawRecordedList(&recordedListScrollIndex, &activeRecordedListIndex);
+            DrawRecordedList(&recordedListScrollIndex, &activeRecordedListIndex, &giorno_texture);
 
             DrawRecordMenu(current_record_time_second);
 
