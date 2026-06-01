@@ -55,6 +55,7 @@ typedef struct Records {
 
 typedef struct Song {
     char name[64];
+    char time_length_text[8];
     Music music; 
     float volume;
 } Song;
@@ -100,6 +101,7 @@ Freqs freqs                    = {0};
 static bool is_recording       = false;
 bool exit_window               = {0};
 float base_record_time_second  = -1;
+Song played_song               = {0};
 
 // Fast Fourier Transform
 //--------------------------------------------------------------------
@@ -555,11 +557,17 @@ void DrawRecordMenu(float time)
 
     {
         Rectangle control_bound = {chartFFTBound.x, chartFFTBound.y+chartFFTBound.height+padding, chartFFTBound.width, chartFFTBound.height};
-        float value = 0.2;
         int text_width = 2*40;
-        if (GuiSliderBar((Rectangle){control_bound.x+text_width/2, control_bound.y, control_bound.width-text_width, 20}, "00:00", "03:00", &value, 0.0, 1.0))
-        {
 
+        float time_played = GetMusicTimePlayed(played_song.music);
+        float time_played_normalized = time_played/GetMusicTimeLength(played_song.music);
+        const int minutes = (int)(time_played/60)%100;
+        const int sec = (int)time_played%60;
+        char time_played_text[8] = {0};
+        sprintf(time_played_text, "%02d:%02d", minutes,sec);
+        if (GuiSliderBar((Rectangle){control_bound.x+text_width/2, control_bound.y, control_bound.width-text_width, 20}, time_played_text, played_song.time_length_text, &time_played_normalized, 0.0, 1.0))
+        {
+            SeekMusicStream(played_song.music, time_played_normalized*GetMusicTimeLength(played_song.music));
         }
 
         int button_size = 50;
@@ -567,7 +575,15 @@ void DrawRecordMenu(float time)
         Rectangle button_bounds = {control_bound.x + control_bound.width/2-button_total_width/2, control_bound.y+20+padding, button_total_width, button_size};
         GuiSetIconScale(2);
         GuiButton((Rectangle) {button_bounds.x, button_bounds.y, button_size, button_size}, GuiIconText(ICON_PLAYER_PREVIOUS, NULL));
-        GuiButton((Rectangle) {button_bounds.x+button_size, button_bounds.y, button_size, button_size}, GuiIconText(ICON_PLAYER_PLAY, NULL));
+
+        const char *play_pause_icon  = GuiIconText(ICON_PLAYER_PLAY, NULL);
+        if (IsMusicStreamPlaying(played_song.music)) play_pause_icon = GuiIconText(ICON_PLAYER_PAUSE, NULL);
+        if (GuiButton((Rectangle) {button_bounds.x+button_size, button_bounds.y, button_size, button_size}, play_pause_icon))
+        {
+            if (IsMusicStreamPlaying(played_song.music)) PauseMusicStream(played_song.music);
+            else ResumeMusicStream(played_song.music);
+        }
+
         GuiButton((Rectangle) {button_bounds.x+button_size+button_size, button_bounds.y, button_size, button_size}, GuiIconText(ICON_PLAYER_NEXT, NULL));
         GuiSetIconScale(1);
     }
@@ -619,6 +635,38 @@ void DrawRecordMenu(float time)
     //--------------------------------------------------------------------
 }
 
+Song load_song(char *path)
+{
+    Song song = {0};
+    song.music = LoadMusicStream(path);
+
+    // TODO(wesly): need to read the filename here
+    sprintf(song.name, "il vento d'oro.wav");
+    song.volume = DEFAULT_VOLUME;
+
+    const float time_length = GetMusicTimeLength(song.music);
+    printf("time_length: %f\n", time_length);
+    const int minutes = (int)(time_length/60)%100;
+    const int sec = (int)time_length%60;
+
+    sprintf(song.time_length_text, "%02d:%02d", minutes,sec);
+    return song;
+}
+
+void set_played_song(Song song)
+{
+    if (IsMusicValid(played_song.music))
+    {
+        DetachAudioStreamProcessor(played_song.music.stream, music_callback);
+        StopMusicStream(played_song.music);
+        UnloadMusicStream(played_song.music);
+    }
+    assert(IsMusicValid(song.music));
+    played_song = song;
+    PlayMusicStream(played_song.music); PauseMusicStream(played_song.music);
+    AttachAudioStreamProcessor(played_song.music.stream, music_callback);
+}
+
 int main() 
 {
     signal(SIGINT, handle_sigint);
@@ -629,18 +677,9 @@ int main()
 
     // Music
     //--------------------------------------------------------------------
-    Song song = {0};
-    song.music = LoadMusicStream("assets/giorno.wav");
-    sprintf(song.name, "il vento d'oro.wav");
-    song.volume = DEFAULT_VOLUME;
-    PlayMusicStream(song.music); PauseMusicStream(song.music);
-    AttachAudioStreamProcessor(song.music.stream, music_callback);
+    Song song = load_song("assets/giorno.wav");
     append_song(song);
-    append_song(song);
-    append_song(song);
-    append_song(song);
-    append_song(song);
-    append_song(song);
+    set_played_song(song);
 
     pthread_t audio_player_thread;
     pthread_create(&audio_player_thread, NULL, &PlaySoundWithLoopback, NULL);
@@ -666,11 +705,11 @@ int main()
 
         // Music
         //--------------------------------------------------------------------
-        UpdateMusicStream(song.music);
-        if (IsKeyPressed(KEY_SPACE))
+        UpdateMusicStream(played_song.music);
+        if (IsKeyPressed(KEY_SPACE) && IsMusicValid(played_song.music))
         {
-            if (IsMusicStreamPlaying(song.music)) PauseMusicStream(song.music);
-            else ResumeMusicStream(song.music);
+            if (IsMusicStreamPlaying(played_song.music)) PauseMusicStream(played_song.music);
+            else ResumeMusicStream(played_song.music);
         }
 
         // File Input
@@ -758,7 +797,7 @@ int main()
         EndDrawing();
     }
 
-    UnloadMusicStream(song.music);
+    if (IsMusicValid(played_song.music)) UnloadMusicStream(played_song.music);
     CloseAudioDevice();
     CloseWindow();
 
