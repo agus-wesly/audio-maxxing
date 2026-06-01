@@ -53,6 +53,18 @@ typedef struct Records {
     int length;
 } Records;
 
+typedef struct Song {
+    char name[64];
+    Music music; 
+    float volume;
+} Song;
+
+#define MAX_MUSIC_LIST 15
+typedef struct Musics {
+    Song data[MAX_RECORDED_SOUND];
+    int length;
+} Musics;
+
 #define MAX_AMPLITUDES 512
 typedef struct Amplitudes {
     float data[MAX_AMPLITUDES];
@@ -81,7 +93,8 @@ RecordingState state           = IDLE;
 SDL_AudioStream *record_stream = NULL;
 Samples samples                = {0};
 Records recorded_audio_list    = {0};
-AudioSample audio_samples       = {0};
+Musics song_list               = {0};
+AudioSample audio_samples      = {0};
 Amplitudes amplitudes          = {0};
 Freqs freqs                    = {0};
 static bool is_recording       = false;
@@ -216,6 +229,17 @@ void append_record(Record record)
     recorded_audio_list.data[recorded_audio_list.length++] = record;
 }
 
+void append_song(Song song)
+{
+    if (song_list.length >= MAX_MUSIC_LIST) 
+    {
+        printf("TODO: Implement dynamic sound array\n");
+        --song_list.length;
+    }; 
+    song_list.data[song_list.length++] = song;
+}
+
+
 const float DEFAULT_VOLUME = 1.0f;
 
 Record capture_recorded() 
@@ -315,178 +339,161 @@ void InitSDLAudio()
     } 
 }
 
-int DrawRecordedList(int *scrollIndex, int *active, Texture2D *giorno_texture)
+void DrawRecordedList(int *scrollIndex, int *active, Texture2D *giorno_texture)
 {
-    const int count = recorded_audio_list.length;
-    Record *items = recorded_audio_list.data;
-    int *focus = NULL;
-    int itemFocused = (focus == NULL)? -1 : *focus;
-
-    int result = 0; // need to reset
     Rectangle bounds = {20, 70, 300, 580};
-    GuiState state = guiState;
-
-    int prevListItemsHeightStyle = GuiGetStyle(LISTVIEW, LIST_ITEMS_HEIGHT);
-    GuiSetStyle(LISTVIEW, LIST_ITEMS_HEIGHT, 80);
-
-    // Check if scroll bar is needed
-    bool useScrollBar = false;
-    if ((GuiGetStyle(LISTVIEW, LIST_ITEMS_HEIGHT) + GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING))*count > bounds.height) useScrollBar = true;
-
-    // Define base item rectangle [0]
-    Rectangle itemBounds = { 0 };
-    itemBounds.x = bounds.x + GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING);
-    itemBounds.y = bounds.y + GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING) + GuiGetStyle(DEFAULT, BORDER_WIDTH);
-    itemBounds.width = bounds.width - 2*GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING) - GuiGetStyle(DEFAULT, BORDER_WIDTH);
-    itemBounds.height = (float)GuiGetStyle(LISTVIEW, LIST_ITEMS_HEIGHT);
-    if (useScrollBar) itemBounds.width -= GuiGetStyle(LISTVIEW, SCROLLBAR_WIDTH);
-
-    // Get items on the list
-    int visibleItems = (int)bounds.height/(GuiGetStyle(LISTVIEW, LIST_ITEMS_HEIGHT) + GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING));
-    if (visibleItems > count) visibleItems = count;
-
-    int startIndex = (scrollIndex == NULL)? 0 : *scrollIndex;
-    if ((startIndex < 0) || (startIndex > (count - visibleItems))) startIndex = 0;
-    int endIndex = startIndex + visibleItems;
-
-    // Update control
+    GuiDrawRectangle(bounds, GuiGetStyle(LISTVIEW, BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER)), GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));     // Draw background
+                                                                                                                                                                  
+    // Music Title
     //--------------------------------------------------------------------
-    if ((state != STATE_DISABLED) && !guiLocked && !guiControlExclusiveMode)
     {
-        Vector2 mousePoint = GUI_POINTER_POSITION;
+        GuiDrawText("Now playing :", (Rectangle){bounds.x, bounds.y+310, 300, 20}, TEXT_ALIGN_CENTER, GetColor(GuiGetStyle(LISTVIEW, TEXT_COLOR_NORMAL)));
+        const int previousTextSize = GuiGetStyle(DEFAULT, TEXT_SIZE);
+        GuiSetStyle(DEFAULT, TEXT_SIZE, 40);
+        DrawTexturePro(*giorno_texture, (Rectangle) {0, 0, giorno_texture->width, giorno_texture->height}, (Rectangle) {bounds.x, bounds.y, 300, 300}, (Vector2) {0, 0}, 0.0f, WHITE);
+        GuiDrawText("il vento d'oro.wav", (Rectangle){bounds.x, bounds.y+340, 300, 30}, TEXT_ALIGN_CENTER, GetColor(GuiGetStyle(LISTVIEW, TEXT_COLOR_NORMAL)));
+        GuiSetStyle(DEFAULT, TEXT_SIZE, previousTextSize);
+    }
+    // Playlist
+    //--------------------------------------------------------------------
+    {
+        Rectangle playlist_bounds = (Rectangle){bounds.x, bounds.y+380, 300, bounds.height-20-300-30-30};
+        GuiDrawRectangle(playlist_bounds, GuiGetStyle(LISTVIEW, BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER)), GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));
+        GuiDrawRectangle((Rectangle){playlist_bounds.x, playlist_bounds.y, playlist_bounds.width, 30}, GuiGetStyle(LISTVIEW, BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER)), GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));
+        GuiDrawText("Playlist : ", (Rectangle){playlist_bounds.x+10, playlist_bounds.y, playlist_bounds.width, 30}, TEXT_ALIGN_LEFT, GetColor(GuiGetStyle(LISTVIEW, TEXT_COLOR_NORMAL)));
+        playlist_bounds.y += 30;
+        playlist_bounds.height -= 30;
 
-        // Check mouse inside list view
-        if (CheckCollisionPointRec(mousePoint, bounds))
+        const int count = song_list.length;
+        Song *items = song_list.data;
+        int *focus = NULL;
+        int itemFocused = (focus == NULL)? -1 : *focus;
+
+        GuiState state = guiState;
+
+        int prevListItemsHeightStyle = GuiGetStyle(LISTVIEW, LIST_ITEMS_HEIGHT);
+        GuiSetStyle(LISTVIEW, LIST_ITEMS_HEIGHT, 40);
+
+        // Check if scroll bar is needed
+        bool useScrollBar = false;
+        if ((GuiGetStyle(LISTVIEW, LIST_ITEMS_HEIGHT) + GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING))*count > playlist_bounds.height) useScrollBar = true;
+
+        // Define base item rectangle [0]
+        Rectangle itemBounds = { 0 };
+        itemBounds.x = playlist_bounds.x + GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING);
+        itemBounds.y = playlist_bounds.y + GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING) + GuiGetStyle(DEFAULT, BORDER_WIDTH);
+        itemBounds.width = playlist_bounds.width - 2*GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING) - GuiGetStyle(DEFAULT, BORDER_WIDTH);
+        itemBounds.height = (float)GuiGetStyle(LISTVIEW, LIST_ITEMS_HEIGHT);
+        if (useScrollBar) itemBounds.width -= GuiGetStyle(LISTVIEW, SCROLLBAR_WIDTH);
+
+        // Get items on the list
+        int visibleItems = (int)playlist_bounds.height/(GuiGetStyle(LISTVIEW, LIST_ITEMS_HEIGHT) + GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING));
+        if (visibleItems > count) visibleItems = count;
+
+        int startIndex = (scrollIndex == NULL)? 0 : *scrollIndex;
+        if ((startIndex < 0) || (startIndex > (count - visibleItems))) startIndex = 0;
+        int endIndex = startIndex + visibleItems;
+
+        // Update control
+        //--------------------------------------------------------------------
+        if ((state != STATE_DISABLED) && !guiLocked && !guiControlExclusiveMode)
         {
-            state = STATE_FOCUSED;
+            Vector2 mousePoint = GUI_POINTER_POSITION;
 
-            // Check focused and selected item
-            for (int i = 0; i < visibleItems; i++)
+            // Check mouse inside list view
+            if (CheckCollisionPointRec(mousePoint, playlist_bounds))
             {
-                if (CheckCollisionPointRec(mousePoint, itemBounds))
+                state = STATE_FOCUSED;
+
+                // Check focused and selected item
+                for (int i = 0; i < visibleItems; i++)
                 {
-                    itemFocused = startIndex + i;
-                    break;
+                    if (CheckCollisionPointRec(mousePoint, itemBounds))
+                    {
+                        itemFocused = startIndex + i;
+                        break;
+                    }
+
+                    // Update item rectangle y position for next item
+                    itemBounds.y += (GuiGetStyle(LISTVIEW, LIST_ITEMS_HEIGHT) + GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING));
                 }
 
-                // Update item rectangle y position for next item
-                itemBounds.y += (GuiGetStyle(LISTVIEW, LIST_ITEMS_HEIGHT) + GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING));
-            }
+                if (useScrollBar)
+                {
+                    float scrollDelta = GUI_SCROLL_DELTA;
+                    startIndex -= (int)scrollDelta;
 
-            if (useScrollBar)
+                    if (startIndex < 0) startIndex = 0;
+                    else if (startIndex > (count - visibleItems)) startIndex = count - visibleItems;
+
+                    endIndex = startIndex + visibleItems;
+                    if (endIndex > count) endIndex = count;
+                }
+            }
+            else itemFocused = -1;
+
+            // Reset item rectangle y to [0]
+            itemBounds.y = playlist_bounds.y + GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING) + GuiGetStyle(DEFAULT, BORDER_WIDTH);
+        }
+
+        const int previousTextSize = GuiGetStyle(DEFAULT, TEXT_SIZE);
+        GuiSetStyle(DEFAULT, TEXT_SIZE, 20);
+
+        // Draw visible items
+        for (int i = 0; ((i < visibleItems) && (items != NULL)); i++)
+        {
+            GuiDrawRectangle(itemBounds, GuiGetStyle(LISTVIEW, LIST_ITEMS_BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER_COLOR_NORMAL)), BLANK);
+
+            Rectangle textBounds = GetTextBounds(LISTVIEW, itemBounds);
+            const int textPadding = 10;
+            textBounds.x += textPadding;
+            textBounds.width -= textPadding;
+
+            // Draw item
+            if (((startIndex + i) == itemFocused)) // Item is hovered
             {
-                float scrollDelta = GUI_SCROLL_DELTA;
-                startIndex -= (int)scrollDelta;
-
-                if (startIndex < 0) startIndex = 0;
-                else if (startIndex > (count - visibleItems)) startIndex = count - visibleItems;
-
-                endIndex = startIndex + visibleItems;
-                if (endIndex > count) endIndex = count;
+                GuiDrawRectangle(itemBounds, GuiGetStyle(LISTVIEW, LIST_ITEMS_BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER_COLOR_FOCUSED)), GetColor(GuiGetStyle(LISTVIEW, BASE_COLOR_FOCUSED)));
+                GuiDrawText(items[startIndex + i].name, textBounds, TEXT_ALIGN_LEFT, GetColor(GuiGetStyle(LISTVIEW, TEXT_COLOR_NORMAL)));
+            } 
+            else 
+            {
+                GuiDrawRectangle(itemBounds, 0, GetColor(GuiGetStyle(LISTVIEW, BORDER_COLOR_DISABLED)), GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));
+                GuiDrawText(items[startIndex + i].name, textBounds, TEXT_ALIGN_LEFT, GetColor(GuiGetStyle(LISTVIEW, TEXT_COLOR_NORMAL)));
             }
+
+            // Update item rectangle y position for next item
+            itemBounds.y += (GuiGetStyle(LISTVIEW, LIST_ITEMS_HEIGHT) + GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING));
         }
-        else itemFocused = -1;
+        GuiSetStyle(DEFAULT, TEXT_SIZE, previousTextSize);
+        GuiSetStyle(LISTVIEW, LIST_ITEMS_HEIGHT, prevListItemsHeightStyle);
 
-        // Reset item rectangle y to [0]
-        itemBounds.y = bounds.y + GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING) + GuiGetStyle(DEFAULT, BORDER_WIDTH);
-    }
-    //--------------------------------------------------------------------
-
-    // Draw control
-    //--------------------------------------------------------------------
-    if (false)
-    {
-        GuiSetStyle(DEFAULT, TEXT_SIZE, 30);
-        GuiDrawText("Recorded List", (Rectangle) {0, 10, bounds.width, 50}, TEXT_ALIGN_CENTER, GetColor(GuiGetStyle(LISTVIEW, TEXT_COLOR_NORMAL)));
-        GuiSetStyle(DEFAULT, TEXT_SIZE, 16);
-        GuiDrawRectangle(bounds, GuiGetStyle(LISTVIEW, BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER)), GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));     // Draw background
-    }
-    DrawTexturePro(*giorno_texture, (Rectangle) {0, 0, giorno_texture->width, giorno_texture->height}, (Rectangle) {bounds.x, bounds.y, 300, 300}, (Vector2) {0, 0}, 0.0f, WHITE);
-    GuiDrawText("il vento d'oro", (Rectangle){bounds.x, bounds.y+300, 300, 20}, TEXT_ALIGN_CENTER, GetColor(GuiGetStyle(LISTVIEW, TEXT_COLOR_NORMAL)));
-    //--------------------------------------------------------------------
-
-    const int previousTextSize = GuiGetStyle(DEFAULT, TEXT_SIZE);
-    GuiSetStyle(DEFAULT, TEXT_SIZE, 20);
-    
-    // Draw visible items
-    for (int i = 0; ((i < visibleItems) && (items != NULL)); i++)
-    {
-        GuiDrawRectangle(itemBounds, GuiGetStyle(LISTVIEW, LIST_ITEMS_BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER_COLOR_NORMAL)), BLANK);
-
-        Rectangle textBounds = GetTextBounds(LISTVIEW, itemBounds);
-        const int textPadding = 10;
-        textBounds.x += textPadding;
-        textBounds.width -= textPadding;
-
-        // Draw item
-        if (((startIndex + i) == itemFocused)) // Item is hovered
+        if (useScrollBar)
         {
-            GuiDrawRectangle(itemBounds, GuiGetStyle(LISTVIEW, LIST_ITEMS_BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER_COLOR_FOCUSED)), GetColor(GuiGetStyle(LISTVIEW, BASE_COLOR_FOCUSED)));
-            GuiDrawText(items[startIndex + i].name, textBounds, TEXT_ALIGN_LEFT, GetColor(GuiGetStyle(LISTVIEW, TEXT_COLOR_NORMAL)));
-        } 
-        else 
-        {
-            GuiDrawRectangle(itemBounds, GuiGetStyle(LISTVIEW, LIST_ITEMS_BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER_COLOR_NORMAL)), GetColor(GuiGetStyle(LISTVIEW, BASE_COLOR_NORMAL)));
-            GuiDrawText(items[startIndex + i].name, textBounds, TEXT_ALIGN_LEFT, GetColor(GuiGetStyle(LISTVIEW, TEXT_COLOR_NORMAL)));
+            Rectangle scrollBarBounds = {
+                playlist_bounds.x + playlist_bounds.width - GuiGetStyle(LISTVIEW, BORDER_WIDTH) - GuiGetStyle(LISTVIEW, SCROLLBAR_WIDTH),
+                playlist_bounds.y + GuiGetStyle(LISTVIEW, BORDER_WIDTH), (float)GuiGetStyle(LISTVIEW, SCROLLBAR_WIDTH),
+                playlist_bounds.height - 2*GuiGetStyle(DEFAULT, BORDER_WIDTH)
+            };
+
+            // Calculate percentage of visible items and apply same percentage to scrollbar
+            float percentVisible = (float)(endIndex - startIndex)/count;
+            float sliderSize = playlist_bounds.height*percentVisible;
+
+            int prevSliderSize = GuiGetStyle(SCROLLBAR, SCROLL_SLIDER_SIZE);   // Save default slider size
+            int prevScrollSpeed = GuiGetStyle(SCROLLBAR, SCROLL_SPEED); // Save default scroll speed
+            GuiSetStyle(SCROLLBAR, SCROLL_SLIDER_SIZE, (int)sliderSize);            // Change slider size
+            GuiSetStyle(SCROLLBAR, SCROLL_SPEED, count - visibleItems); // Change scroll speed
+
+            startIndex = GuiScrollBar(scrollBarBounds, startIndex, 0, count - visibleItems);
+
+            GuiSetStyle(SCROLLBAR, SCROLL_SPEED, prevScrollSpeed); // Reset scroll speed to default
+            GuiSetStyle(SCROLLBAR, SCROLL_SLIDER_SIZE, prevSliderSize); // Reset slider size to default
         }
+        //--------------------------------------------------------------------
 
-        // Slider
-        {
-            const int sliderWidth = 200;
-            Rectangle bounds = {itemBounds.x + (itemBounds.width - sliderWidth), itemBounds.y+itemBounds.height/2-(30/2), sliderWidth, 30};
-
-            const char *textLeft = GuiIconText(ICON_AUDIO_MUTED, NULL);
-            Rectangle textLeftBounds = { 0 };
-            textLeftBounds.width = (float)GuiGetTextWidth(textLeft);
-            textLeftBounds.height = (float)GuiGetStyle(DEFAULT, TEXT_SIZE);
-            textLeftBounds.x = bounds.x + GuiGetStyle(SLIDER, TEXT_PADDING);
-            textLeftBounds.y = bounds.y + bounds.height/2 - textLeftBounds.height/2;
-            GuiDrawText(textLeft, textLeftBounds, TEXT_ALIGN_LEFT, GetColor(GuiGetStyle(LABEL, TEXT + (state*3))));
-
-            const char *textRight = GuiIconText(ICON_AUDIO, NULL);
-            Rectangle textRightBounds = { 0 };
-            textRightBounds.width = (float)GuiGetTextWidth(textRight);
-            textRightBounds.height = (float)GuiGetStyle(DEFAULT, TEXT_SIZE);
-            textRightBounds.x = bounds.x + bounds.width + GuiGetStyle(SLIDER, TEXT_PADDING) - GuiGetTextWidth(textRight);
-            textRightBounds.y = bounds.y + bounds.height/2 - textRightBounds.height/2;
-            GuiDrawText(textRight, textRightBounds, TEXT_ALIGN_LEFT, GetColor(GuiGetStyle(LABEL, TEXT + (state*3))));
-            GuiSliderBar((Rectangle){bounds.x+textLeftBounds.width, bounds.y, bounds.width - textLeftBounds.width - textRightBounds.width, bounds.height}, NULL, NULL, &items[i].volume, 0, 1);
-        }
-
-        // Update item rectangle y position for next item
-        itemBounds.y += (GuiGetStyle(LISTVIEW, LIST_ITEMS_HEIGHT) + GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING));
+        if (focus != NULL) *focus = itemFocused;
+        if (scrollIndex != NULL) *scrollIndex = startIndex;
     }
-    GuiSetStyle(DEFAULT, TEXT_SIZE, previousTextSize);
-    GuiSetStyle(LISTVIEW, LIST_ITEMS_HEIGHT, prevListItemsHeightStyle);
-
-    if (useScrollBar)
-    {
-        Rectangle scrollBarBounds = {
-            bounds.x + bounds.width - GuiGetStyle(LISTVIEW, BORDER_WIDTH) - GuiGetStyle(LISTVIEW, SCROLLBAR_WIDTH),
-            bounds.y + GuiGetStyle(LISTVIEW, BORDER_WIDTH), (float)GuiGetStyle(LISTVIEW, SCROLLBAR_WIDTH),
-            bounds.height - 2*GuiGetStyle(DEFAULT, BORDER_WIDTH)
-        };
-
-        // Calculate percentage of visible items and apply same percentage to scrollbar
-        float percentVisible = (float)(endIndex - startIndex)/count;
-        float sliderSize = bounds.height*percentVisible;
-
-        int prevSliderSize = GuiGetStyle(SCROLLBAR, SCROLL_SLIDER_SIZE);   // Save default slider size
-        int prevScrollSpeed = GuiGetStyle(SCROLLBAR, SCROLL_SPEED); // Save default scroll speed
-        GuiSetStyle(SCROLLBAR, SCROLL_SLIDER_SIZE, (int)sliderSize);            // Change slider size
-        GuiSetStyle(SCROLLBAR, SCROLL_SPEED, count - visibleItems); // Change scroll speed
-
-        startIndex = GuiScrollBar(scrollBarBounds, startIndex, 0, count - visibleItems);
-
-        GuiSetStyle(SCROLLBAR, SCROLL_SPEED, prevScrollSpeed); // Reset scroll speed to default
-        GuiSetStyle(SCROLLBAR, SCROLL_SLIDER_SIZE, prevSliderSize); // Reset slider size to default
-    }
-    //--------------------------------------------------------------------
-
-    if (focus != NULL) *focus = itemFocused;
-    if (scrollIndex != NULL) *scrollIndex = startIndex;
-
-    return result;
 }
 
 void DrawRecordMenu(float time)
@@ -603,9 +610,18 @@ int main()
 
     // Music
     //--------------------------------------------------------------------
-    Music music = LoadMusicStream("assets/giorno.wav");
-    PlayMusicStream(music); PauseMusicStream(music);
-    AttachAudioStreamProcessor(music.stream, music_callback);
+    Song song = {0};
+    song.music = LoadMusicStream("assets/giorno.wav");
+    sprintf(song.name, "il vento d'oro.wav");
+    song.volume = DEFAULT_VOLUME;
+    PlayMusicStream(song.music); PauseMusicStream(song.music);
+    AttachAudioStreamProcessor(song.music.stream, music_callback);
+    append_song(song);
+    append_song(song);
+    append_song(song);
+    append_song(song);
+    append_song(song);
+    append_song(song);
 
     pthread_t audio_player_thread;
     pthread_create(&audio_player_thread, NULL, &PlaySoundWithLoopback, NULL);
@@ -631,11 +647,11 @@ int main()
 
         // Music
         //--------------------------------------------------------------------
-        UpdateMusicStream(music);
+        UpdateMusicStream(song.music);
         if (IsKeyPressed(KEY_SPACE))
         {
-            if (IsMusicStreamPlaying(music)) PauseMusicStream(music);
-            else ResumeMusicStream(music);
+            if (IsMusicStreamPlaying(song.music)) PauseMusicStream(song.music);
+            else ResumeMusicStream(song.music);
         }
 
         // File Input
@@ -707,23 +723,23 @@ int main()
 
         BeginDrawing();
 
-            ClearBackground(GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));
+        ClearBackground(GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));
 
-            DrawRecordedList(&recordedListScrollIndex, &activeRecordedListIndex, &giorno_texture);
+        DrawRecordedList(&recordedListScrollIndex, &activeRecordedListIndex, &giorno_texture);
 
-            DrawRecordMenu(current_record_time_second);
+        DrawRecordMenu(current_record_time_second);
 
-            {
-                if (fileDialogState.windowActive) GuiLock();
-                if (GuiButton((Rectangle){ 1040, 20, 140, 30 }, GuiIconText(ICON_FILE_OPEN, "Open Audio"))) fileDialogState.windowActive = true;
-                GuiUnlock();
-                GuiWindowFileDialog(&fileDialogState);
-            }
-            
+        {
+            if (fileDialogState.windowActive) GuiLock();
+            if (GuiButton((Rectangle){ 1040, 20, 140, 30 }, GuiIconText(ICON_FILE_OPEN, "Open Audio"))) fileDialogState.windowActive = true;
+            GuiUnlock();
+            GuiWindowFileDialog(&fileDialogState);
+        }
+
         EndDrawing();
     }
 
-    UnloadMusicStream(music);
+    UnloadMusicStream(song.music);
     CloseAudioDevice();
     CloseWindow();
 
