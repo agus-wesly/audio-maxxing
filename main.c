@@ -13,7 +13,6 @@
 #include <SDL3/SDL_events.h>
 
 #define RAYGUI_IMPLEMENTATION
-// #include "raygui.h"
 
 #define GUI_WINDOW_FILE_DIALOG_IMPLEMENTATION
 #include "gui_window_file_dialog.h"
@@ -24,6 +23,8 @@ const int FONT_SIZE           = 24;
 const int DESIRED_CHANNEL     = 2;
 const int DESIRED_SAMPLE_RATE = 44100;
 const int DESIRED_SAMPLE_SIZE = 32;
+const float MIN_HEARABLE_FREQS = 20.0f;
+const float MAX_HEARABLE_FREQS = 5000.0f;
 
 typedef enum RecordingState {
     IDLE,
@@ -84,7 +85,7 @@ typedef struct AudioFrame {
     float right;
 } AudioFrame;
 
-#define MAX_AUDIO_SAMPLE_LEN 1024
+#define MAX_AUDIO_SAMPLE_LEN (1 << 13)
 typedef struct AudioSample {
     float data[MAX_SAMPLE_LEN];
     int length;
@@ -161,6 +162,13 @@ void append_amplitudes(float new_data)
     }
 }
 
+float amp(float complex z)
+{
+    return sqrtf(
+            crealf(z)*crealf(z) +
+            cimagf(z)*cimagf(z));
+}
+
 void music_callback(void *buffer_data, unsigned int frame_count)
 {
     AudioFrame *frames = (AudioFrame*)buffer_data;
@@ -181,30 +189,45 @@ void music_callback(void *buffer_data, unsigned int frame_count)
     {
         float complex out[MAX_AUDIO_SAMPLE_LEN];
         fft(audio_samples.data, out, 1, MAX_AUDIO_SAMPLE_LEN);
-
-        freqs.length = 0;
-        int end = 20;
-        for (float f = 20.0f; f < MAX_AUDIO_SAMPLE_LEN; f *= 1.06)
+        
+        // Find max
+        //--------------------------------------------------------------------
+        int m = 0;
+        for (float f = MIN_HEARABLE_FREQS; f < MAX_HEARABLE_FREQS; f *= 1.06)
         {
-            int idx = (int)floorf(f);
+            int curr_out = (int)(f*(MAX_AUDIO_SAMPLE_LEN/(float)DESIRED_SAMPLE_RATE));
+            float a  = amp(out[curr_out]);
+            if (a > m) m = a;
+        }
+
+        // Generate freqs
+        //--------------------------------------------------------------------
+        freqs.length = 0;
+        float prev_f = MIN_HEARABLE_FREQS;
+        for (float f = MIN_HEARABLE_FREQS; f < MAX_HEARABLE_FREQS; f *= 1.06)
+        {
+            int start_idx = (int)(prev_f*(MAX_AUDIO_SAMPLE_LEN/(float)DESIRED_SAMPLE_RATE));
+            int end_idx = (int)(f*(MAX_AUDIO_SAMPLE_LEN/(float)DESIRED_SAMPLE_RATE));
+
             float avg = 0;
             int n = 0;
-            for (; end <= idx; ++end){
-                avg += cabs(out[end])/MAX_AUDIO_SAMPLE_LEN;
+            for (int curr_idx = start_idx; curr_idx <= end_idx; ++curr_idx) {
+                avg += amp(out[curr_idx])/m;
                 ++n;
             } 
             avg /= n;
-            if (avg > 0) freqs.data[freqs.length++] = avg;
+            if (avg > 0.0001) freqs.data[freqs.length++] = avg;
+            prev_f = f;
         }
 
-        int half_len = audio_samples.length/2;
-        memmove(audio_samples.data, audio_samples.data+half_len, half_len*sizeof(float));
-        audio_samples.length = half_len;
+        int total_copied = audio_samples.length - frame_count;
+        memmove(audio_samples.data, audio_samples.data+frame_count, total_copied*sizeof(float));
+        audio_samples.length = total_copied;
     }
     int n = frame_count;
     if (frame_count > MAX_AUDIO_SAMPLE_LEN) n = MAX_AUDIO_SAMPLE_LEN;
     if (audio_samples.length + n > MAX_AUDIO_SAMPLE_LEN) n = MAX_AUDIO_SAMPLE_LEN - audio_samples.length;
-    for (int i = 0; i < n; ++i) audio_samples.data[audio_samples.length++] = frames->left;
+    for (int i = 0; i < n; ++i) audio_samples.data[audio_samples.length++] = frames[i].left;
 }
 
 void SDL_record_callback(void *userdata, SDL_AudioStream *stream, int additional_amount, int total_amount)
@@ -544,7 +567,7 @@ void DrawRecordMenu(float time)
     int x = chartFFTBound.x;
     for (int i = 0; i < items; ++i)
     {
-        float bar_height = freqs.data[i]*64;
+        float bar_height = freqs.data[i];
         if (bar_height > 1) bar_height = 1;
         const float height = bar_height*chartFFTBound.height;
         DrawRectangle(x+(i*total_width), chartFFTBound.y+chartFFTBound.height-height, bar_width, height, RED);
@@ -677,7 +700,7 @@ int main()
 
     // Music
     //--------------------------------------------------------------------
-    Song song = load_song("assets/giorno.wav");
+    Song song = load_song("assets/sound1.wav");
     append_song(song);
     set_played_song(song);
 
