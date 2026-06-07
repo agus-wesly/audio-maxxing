@@ -17,14 +17,15 @@
 #define GUI_WINDOW_FILE_DIALOG_IMPLEMENTATION
 #include "gui_window_file_dialog.h"
 
-const int SCREEN_WIDTH        = 1200;
-const int SCREEN_HEIGHT       = 675;
-const int FONT_SIZE           = 24;
-const int DESIRED_CHANNEL     = 2;
-const int DESIRED_SAMPLE_RATE = 44100;
-const int DESIRED_SAMPLE_SIZE = 32;
-const float MIN_HEARABLE_FREQS = 20.0f;
-const float MAX_HEARABLE_FREQS = 5000.0f;
+const int SCREEN_WIDTH          = 1200;
+const int SCREEN_HEIGHT         = 675;
+const int FONT_SIZE             = 24;
+const int DESIRED_CHANNEL       = 2;
+const int DESIRED_SAMPLE_RATE   = 44100;
+const int DESIRED_SAMPLE_SIZE   = 32;
+const float MIN_HEARABLE_FREQS  = 20.0f;
+const float MAX_HEARABLE_FREQS  = 5000.0f;
+const float DEFAULT_SONG_VOLUME = 0.5f;
 
 typedef enum RecordingState {
     IDLE,
@@ -55,6 +56,7 @@ typedef struct Records {
 } Records;
 
 typedef struct Song {
+    int id;
     char name[64];
     char time_length_text[8];
     Music music; 
@@ -496,7 +498,7 @@ void DrawRecordedList(int *scrollIndex, int *active, Texture2D *giorno_texture)
             textBounds.width -= textPadding;
 
             // Draw item
-            if ((startIndex + i) == itemFocused) // Item is hovered
+            if ((startIndex + i) == itemFocused || items[startIndex + i].id == played_song.id) // Item is hovered or playing
             {
                 GuiDrawRectangle(itemBounds, GuiGetStyle(LISTVIEW, LIST_ITEMS_BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER_COLOR_FOCUSED)), GetColor(GuiGetStyle(LISTVIEW, BASE_COLOR_FOCUSED)));
                 GuiDrawText(items[startIndex + i].name, textBounds, TEXT_ALIGN_LEFT, GetColor(GuiGetStyle(LISTVIEW, TEXT_COLOR_NORMAL)));
@@ -693,7 +695,9 @@ void DrawRecordMenu(float time)
 
 Song load_song(char *path)
 {
+    static int curr_id = 0;
     Song song = {0};
+    song.id = curr_id++;
     song.music = LoadMusicStream(path);
 
     char *filename = strrchr(path, '/');
@@ -701,7 +705,7 @@ Song load_song(char *path)
     else filename = path;
     sprintf(song.name, "%s", filename);
 
-    song.volume = DEFAULT_VOLUME;
+    song.volume = DEFAULT_SONG_VOLUME;
 
     const float time_length = GetMusicTimeLength(song.music);
     const int minutes = (int)(time_length/60)%100;
