@@ -343,6 +343,21 @@ bool stop_mic_recording()
     return true;
 }
 
+void set_played_song(Song song)
+{
+    if (IsMusicValid(played_song.music))
+    {
+        DetachAudioStreamProcessor(played_song.music.stream, music_callback);
+        StopMusicStream(played_song.music);
+        // UnloadMusicStream(played_song.music);
+    }
+    assert(IsMusicValid(song.music));
+    played_song = song;
+    PlayMusicStream(played_song.music); PauseMusicStream(played_song.music);
+    AttachAudioStreamProcessor(played_song.music.stream, music_callback);
+}
+
+
 void InitSDLAudio()
 {
     if (!SDL_Init(SDL_INIT_AUDIO))
@@ -392,7 +407,9 @@ void DrawRecordedList(int *scrollIndex, int *active, Texture2D *giorno_texture)
         const int count = song_list.length;
         Song *items = song_list.data;
         int *focus = NULL;
+        int *click = NULL;
         int itemFocused = (focus == NULL)? -1 : *focus;
+        int itemClicked = (click == NULL)? -1 : *click;
 
         GuiState state = guiState;
 
@@ -436,6 +453,7 @@ void DrawRecordedList(int *scrollIndex, int *active, Texture2D *giorno_texture)
                     if (CheckCollisionPointRec(mousePoint, itemBounds))
                     {
                         itemFocused = startIndex + i;
+                        if (GUI_BUTTON_RELEASED) itemClicked = startIndex + i;
                         break;
                     }
 
@@ -455,7 +473,10 @@ void DrawRecordedList(int *scrollIndex, int *active, Texture2D *giorno_texture)
                     if (endIndex > count) endIndex = count;
                 }
             }
-            else itemFocused = -1;
+            else {
+                itemFocused = -1;
+                itemClicked = -1;
+            }
 
             // Reset item rectangle y to [0]
             itemBounds.y = playlist_bounds.y + GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING) + GuiGetStyle(DEFAULT, BORDER_WIDTH);
@@ -475,7 +496,7 @@ void DrawRecordedList(int *scrollIndex, int *active, Texture2D *giorno_texture)
             textBounds.width -= textPadding;
 
             // Draw item
-            if (((startIndex + i) == itemFocused)) // Item is hovered
+            if ((startIndex + i) == itemFocused) // Item is hovered
             {
                 GuiDrawRectangle(itemBounds, GuiGetStyle(LISTVIEW, LIST_ITEMS_BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER_COLOR_FOCUSED)), GetColor(GuiGetStyle(LISTVIEW, BASE_COLOR_FOCUSED)));
                 GuiDrawText(items[startIndex + i].name, textBounds, TEXT_ALIGN_LEFT, GetColor(GuiGetStyle(LISTVIEW, TEXT_COLOR_NORMAL)));
@@ -484,6 +505,12 @@ void DrawRecordedList(int *scrollIndex, int *active, Texture2D *giorno_texture)
             {
                 GuiDrawRectangle(itemBounds, 0, GetColor(GuiGetStyle(LISTVIEW, BORDER_COLOR_DISABLED)), GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));
                 GuiDrawText(items[startIndex + i].name, textBounds, TEXT_ALIGN_LEFT, GetColor(GuiGetStyle(LISTVIEW, TEXT_COLOR_NORMAL)));
+            }
+
+            if ((startIndex + i) == itemClicked)
+            {
+                Song clicked_song = items[startIndex + i];
+                set_played_song(clicked_song);
             }
 
             // Update item rectangle y position for next item
@@ -584,7 +611,7 @@ void DrawRecordMenu(float time)
         GuiDrawText("Frequencies", textBound, TEXT_ALIGN_CENTER, GetColor(GuiGetStyle(DEFAULT, TEXT_COLOR_NORMAL)));
     }
 
-    {
+    if (IsMusicValid(played_song.music)) {
         Rectangle control_bound = {chartFFTBound.x, chartFFTBound.y+chartFFTBound.height+padding, chartFFTBound.width, chartFFTBound.height};
         int text_width = 2*40;
 
@@ -669,31 +696,26 @@ Song load_song(char *path)
     Song song = {0};
     song.music = LoadMusicStream(path);
 
-    // TODO(wesly): need to read the filename here
-    sprintf(song.name, "il vento d'oro.wav");
+    char *filename = strrchr(path, '/');
+    if (filename) filename++;
+    else filename = path;
+    sprintf(song.name, "%s", filename);
+
     song.volume = DEFAULT_VOLUME;
 
     const float time_length = GetMusicTimeLength(song.music);
-    printf("time_length: %f\n", time_length);
     const int minutes = (int)(time_length/60)%100;
     const int sec = (int)time_length%60;
-
     sprintf(song.time_length_text, "%02d:%02d", minutes,sec);
+
     return song;
 }
 
-void set_played_song(Song song)
+bool is_allowed_audio_path_extension(char *path)
 {
-    if (IsMusicValid(played_song.music))
-    {
-        DetachAudioStreamProcessor(played_song.music.stream, music_callback);
-        StopMusicStream(played_song.music);
-        UnloadMusicStream(played_song.music);
-    }
-    assert(IsMusicValid(song.music));
-    played_song = song;
-    PlayMusicStream(played_song.music); PauseMusicStream(played_song.music);
-    AttachAudioStreamProcessor(played_song.music.stream, music_callback);
+    const char *ext = strrchr(path, '.');
+    if (ext && strcmp(ext, ".wav") == 0) return true;
+    return false;
 }
 
 int main() 
@@ -703,12 +725,6 @@ int main()
     InitSDLAudio();
     InitAudioDevice();
     SetTargetFPS(60);
-
-    // Music
-    //--------------------------------------------------------------------
-    Song song = load_song("assets/sound1.wav");
-    append_song(song);
-    set_played_song(song);
 
     pthread_t audio_player_thread;
     pthread_create(&audio_player_thread, NULL, &PlaySoundWithLoopback, NULL);
@@ -737,6 +753,23 @@ int main()
         }
 
         if (!is_first_record() && current_record_time_second <= 0) state = RECORDED;
+
+        if (IsFileDropped())
+        {
+            FilePathList droppedFiles = LoadDroppedFiles();
+
+            for (int i= 0; i < (int)droppedFiles.count; i++)
+            {
+                // printf("file_path: %s\n", droppedFiles.paths[i]);
+                if (is_allowed_audio_path_extension(droppedFiles.paths[i]))
+                {
+                    Song song = load_song(droppedFiles.paths[i]);
+                    append_song(song);
+                }
+            }
+
+            UnloadDroppedFiles(droppedFiles);
+        }
 
         switch (state) 
         {
