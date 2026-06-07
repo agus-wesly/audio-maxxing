@@ -629,20 +629,18 @@ void DrawRecordMenu(float time)
         }
 
         int button_size = 50;
-        int button_total_width = 3*button_size;
+        int button_total_width = 1*button_size;
         Rectangle button_bounds = {control_bound.x + control_bound.width/2-button_total_width/2, control_bound.y+20+padding, button_total_width, button_size};
         GuiSetIconScale(2);
-        GuiButton((Rectangle) {button_bounds.x, button_bounds.y, button_size, button_size}, GuiIconText(ICON_PLAYER_PREVIOUS, NULL));
 
         const char *play_pause_icon  = GuiIconText(ICON_PLAYER_PLAY, NULL);
         if (IsMusicStreamPlaying(played_song.music)) play_pause_icon = GuiIconText(ICON_PLAYER_PAUSE, NULL);
-        if (GuiButton((Rectangle) {button_bounds.x+button_size, button_bounds.y, button_size, button_size}, play_pause_icon))
+        if (GuiButton((Rectangle) {button_bounds.x, button_bounds.y, button_size, button_size}, play_pause_icon))
         {
             if (IsMusicStreamPlaying(played_song.music)) PauseMusicStream(played_song.music);
             else ResumeMusicStream(played_song.music);
         }
 
-        GuiButton((Rectangle) {button_bounds.x+button_size+button_size, button_bounds.y, button_size, button_size}, GuiIconText(ICON_PLAYER_NEXT, NULL));
         GuiSetIconScale(1);
     }
 
