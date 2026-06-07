@@ -366,7 +366,7 @@ void InitSDLAudio()
 
 void DrawRecordedList(int *scrollIndex, int *active, Texture2D *giorno_texture)
 {
-    Rectangle bounds = {20, 70, 300, 580};
+    Rectangle bounds = {20, 20, 300, 630};
     GuiDrawRectangle(bounds, GuiGetStyle(LISTVIEW, BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER)), GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));     // Draw background
                                                                                                                                                                   
     // Music Title
@@ -523,7 +523,7 @@ void DrawRecordedList(int *scrollIndex, int *active, Texture2D *giorno_texture)
 
 void DrawRecordMenu(float time)
 {
-    Rectangle bound = {340, 70, 840, 580};
+    Rectangle bound = {340, 20, 840, 630};
     GuiDrawRectangle(bound, GuiGetStyle(LISTVIEW, BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER)), GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));
     const int padding = 15;
 
@@ -720,11 +720,6 @@ int main()
 
     Texture2D giorno_texture = LoadTexture("assets/giorno1.png");
 
-    // File Input
-    //--------------------------------------------------------------------
-    // GuiWindowFileDialogState state = GuiInitWindowFileDialog()
-    GuiWindowFileDialogState fileDialogState = InitGuiWindowFileDialog(GetWorkingDirectory());
-
     float current_record_time_second = 0;
     int activeRecordedListIndex = -1;
     int recordedListScrollIndex = 0;
@@ -739,18 +734,6 @@ int main()
         {
             if (IsMusicStreamPlaying(played_song.music)) PauseMusicStream(played_song.music);
             else ResumeMusicStream(played_song.music);
-        }
-
-        // File Input
-        //--------------------------------------------------------------------
-        if (fileDialogState.SelectFilePressed)
-        {
-            if (IsFileExtension(fileDialogState.fileNameText, ".wav"))
-            {
-                printf("Got : %s, %s\n", fileDialogState.fileNameText, fileDialogState.dirPathText);
-            }
-
-            fileDialogState.SelectFilePressed = false;
         }
 
         if (!is_first_record() && current_record_time_second <= 0) state = RECORDED;
@@ -815,13 +798,6 @@ int main()
         DrawRecordedList(&recordedListScrollIndex, &activeRecordedListIndex, &giorno_texture);
 
         DrawRecordMenu(current_record_time_second);
-
-        {
-            if (fileDialogState.windowActive) GuiLock();
-            if (GuiButton((Rectangle){ 1040, 20, 140, 30 }, GuiIconText(ICON_FILE_OPEN, "Open Audio"))) fileDialogState.windowActive = true;
-            GuiUnlock();
-            GuiWindowFileDialog(&fileDialogState);
-        }
 
         EndDrawing();
     }
