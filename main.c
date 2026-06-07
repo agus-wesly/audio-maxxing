@@ -90,6 +90,7 @@ typedef struct AudioFrame {
 #define MAX_AUDIO_SAMPLE_LEN (1 << 13)
 typedef struct AudioSample {
     float data[MAX_SAMPLE_LEN];
+    float complex out[MAX_AUDIO_SAMPLE_LEN];
     int length;
 } AudioSample;
 
@@ -189,8 +190,7 @@ void music_callback(void *buffer_data, unsigned int frame_count)
     //--------------------------------------------------------------------
     if (audio_samples.length >= MAX_AUDIO_SAMPLE_LEN) 
     {
-        float complex out[MAX_AUDIO_SAMPLE_LEN];
-        fft(audio_samples.data, out, 1, MAX_AUDIO_SAMPLE_LEN);
+        fft(audio_samples.data, audio_samples.out, 1, MAX_AUDIO_SAMPLE_LEN);
         
         // Find max
         //--------------------------------------------------------------------
@@ -198,7 +198,7 @@ void music_callback(void *buffer_data, unsigned int frame_count)
         for (float f = MIN_HEARABLE_FREQS; f < MAX_HEARABLE_FREQS; f *= 1.06)
         {
             int curr_out = (int)(f*(MAX_AUDIO_SAMPLE_LEN/(float)DESIRED_SAMPLE_RATE));
-            float a  = amp(out[curr_out]);
+            float a  = amp(audio_samples.out[curr_out]);
             if (a > m) m = a;
         }
 
@@ -214,7 +214,7 @@ void music_callback(void *buffer_data, unsigned int frame_count)
             float avg = 0;
             int n = 0;
             for (int curr_idx = start_idx; curr_idx <= end_idx; ++curr_idx) {
-                avg += amp(out[curr_idx])/m;
+                avg += amp(audio_samples.out[curr_idx])/m;
                 ++n;
             } 
             avg /= n;
@@ -230,6 +230,8 @@ void music_callback(void *buffer_data, unsigned int frame_count)
     if (frame_count > MAX_AUDIO_SAMPLE_LEN) n = MAX_AUDIO_SAMPLE_LEN;
     if (audio_samples.length + n > MAX_AUDIO_SAMPLE_LEN) n = MAX_AUDIO_SAMPLE_LEN - audio_samples.length;
     for (int i = 0; i < n; ++i) audio_samples.data[audio_samples.length++] = frames[i].left;
+    // TODO(wesly): should do fft here, and put it inside audio_samples.out
+    // So in every frame, we just do the fft on the new data only
 }
 
 void SDL_record_callback(void *userdata, SDL_AudioStream *stream, int additional_amount, int total_amount)

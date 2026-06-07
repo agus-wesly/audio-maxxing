@@ -1,6 +1,6 @@
-- [] Remove prev and next button
+- [x] Remove prev and next button
 - [] Try to optimize the code
-- [] Fix the layout
 - [] Make the visualization smoother
-- [] Add custom Volume bar
 - [] Implement window resize
+- [] Fix the layout
+- [] Add custom Volume bar
