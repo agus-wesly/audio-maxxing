@@ -544,11 +544,11 @@ void DrawRecordMenu(float time)
             float x = chartAmplitudeBound.x+chartAmplitudeBound.width-3*(j+1);
             if (x < chartAmplitudeBound.x) break;
 
-            DrawRectangle(x, chartAmplitudeBound.y+chartAmplitudeBound.height/2-height/2, 3, height, RED);
+            DrawRectangle(x, chartAmplitudeBound.y+chartAmplitudeBound.height/2-height/2, 3, height, WHITE);
             j += 2;
         }
     }
-    DrawRectangle(chartAmplitudeBound.x, chartAmplitudeBound.y+chartAmplitudeBound.height/2, chartAmplitudeBound.width, 1, RED);
+    DrawRectangle(chartAmplitudeBound.x, chartAmplitudeBound.y+chartAmplitudeBound.height/2, chartAmplitudeBound.width, 1, GRAY);
     {
         Rectangle textBound = {chartAmplitudeBound.x, chartAmplitudeBound.y, 100, 30};
         GuiDrawRectangle(textBound, GuiGetStyle(LISTVIEW, BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER)), GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));
@@ -562,7 +562,7 @@ void DrawRecordMenu(float time)
     GuiDrawRectangle(chartFFTBound, GuiGetStyle(LISTVIEW, BORDER_WIDTH), GetColor(GuiGetStyle(LISTVIEW, BORDER)), GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));
     const int gap = 1;
     const int items = freqs.length;
-    const int total_width = chartFFTBound.width / items;
+    const int total_width = round((float)chartFFTBound.width / (float)items);
     const int bar_width = total_width - gap;
     int x = chartFFTBound.x;
     for (int i = 0; i < items; ++i)
@@ -570,7 +570,13 @@ void DrawRecordMenu(float time)
         float bar_height = freqs.data[i];
         if (bar_height > 1) bar_height = 1;
         const float height = bar_height*chartFFTBound.height;
-        DrawRectangle(x+(i*total_width), chartFFTBound.y+chartFFTBound.height-height, bar_width, height, RED);
+
+        float t = (float)i/(float)(items-1);
+        const float hue = t*360.0f;
+        const int bar_x = x+(i*total_width);
+        const int bar_y = chartFFTBound.y+chartFFTBound.height-height;
+        if (bar_x+bar_width > chartFFTBound.x + chartFFTBound.width) break;
+        DrawRectangle(bar_x, bar_y, bar_width, height, ColorFromHSV(hue, 0.7f, 0.95f));
     }
     {
         Rectangle textBound = {chartFFTBound.x, chartFFTBound.y, 100, 30};
